@@ -10,14 +10,26 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import defaultFirebaseConfig from '../../firebase-applet-config.json';
+import defaultFirebaseConfigJson from '../../firebase-applet-config.json';
+
+interface FirebaseAppletConfig {
+  apiKey: string;
+  authDomain?: string;
+  projectId: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+}
+
+const defaultFirebaseConfig = defaultFirebaseConfigJson as FirebaseAppletConfig;
 
 function readViteEnv(key: string): string {
   const value = (import.meta.env as Record<string, string | undefined>)[key];
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function resolveFirebaseConfig() {
+function resolveFirebaseConfig(): FirebaseAppletConfig {
   const envApiKey = readViteEnv('VITE_FIREBASE_API_KEY');
   const envProjectId = readViteEnv('VITE_FIREBASE_PROJECT_ID');
 

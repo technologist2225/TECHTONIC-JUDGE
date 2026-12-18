@@ -18,6 +18,10 @@ import type { JudgeProgressEvent, ScoringMode, TestCase } from './src/types/judg
 const PORT = Number(process.env.PORT) || 3000;
 const BOOTSTRAPPED_ADMIN_EMAIL = 'anhhoang.04072007@gmail.com';
 
+const typedFirebaseConfig = firebaseConfig as {
+  projectId: string;
+  firestoreDatabaseId?: string;
+};
 const envProjectId = (
   process.env.FIREBASE_PROJECT_ID ||
   process.env.VITE_FIREBASE_PROJECT_ID ||
@@ -28,9 +32,10 @@ const envDatabaseId = (
   process.env.VITE_FIREBASE_DATABASE_ID ||
   ''
 ).trim();
-const FIREBASE_PROJECT_ID = envProjectId || firebaseConfig.projectId;
+const FIREBASE_PROJECT_ID = envProjectId || typedFirebaseConfig.projectId;
 const FIREBASE_DATABASE_ID =
-  envDatabaseId || (envProjectId ? '(default)' : firebaseConfig.firestoreDatabaseId || '(default)');
+  envDatabaseId ||
+  (envProjectId ? '(default)' : typedFirebaseConfig.firestoreDatabaseId || '(default)');
 
 // Initialize Firebase Admin solely for cryptographic ID token verification (zero IAM needed)
 const adminApp = getApps().length

@@ -391,9 +391,9 @@ Gồm nhiều dòng, mỗi dòng là một chuỗi dữ liệu. Kết thúc bở
 - Dòng 2: Danh sách \`L2\` (dùng \`print(L2)\`).`,
       sampleCases: [
         {
-          input: 'Hello\n123\nPython\n456\nabc123\n',
+          input: 'Hello\n123\nPython\n456\nabc123\n\n',
           output: "['Hello', 'Python']\n['123', '456']",
-          explanation: 'Chuỗi "abc123" chứa cả chữ cái và chữ số nên không thuộc L1 hay L2.',
+          explanation: 'Chuỗi "abc123" chứa cả chữ cái và chữ số nên không thuộc L1 hay L2. Dòng trống cuối cùng để kết thúc nhập.',
         },
       ],
       starterCode: '',

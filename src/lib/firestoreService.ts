@@ -278,7 +278,21 @@ export async function listProblems(includeUnpublished = false): Promise<Problem[
       }));
     }
     return snap.docs
-      .map((d) => d.data() as Problem)
+      .map((d) => {
+        const prob = d.data() as Problem;
+        if (prob.id === 'tt-ot-01-phan-loai-chuoi' && prob.sampleCases?.length) {
+          return {
+            ...prob,
+            sampleCases: prob.sampleCases.map((sc) => ({
+              ...sc,
+              input: sc.input.endsWith('\n\n')
+                ? sc.input
+                : `${sc.input.replace(/\n+$/, '')}\n\n`,
+            })),
+          };
+        }
+        return prob;
+      })
       .sort((a, b) => a.id.localeCompare(b.id));
   } catch (error) {
     console.warn('Using built-in seed problems (Firestore unavailable):', error);

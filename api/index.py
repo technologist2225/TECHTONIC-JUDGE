@@ -24,7 +24,7 @@ MAX_CODE_CHARS = 65536
 MAX_OUTPUT_CHARS = 256 * 1024
 
 BLOCKED_MODULES = {
-    "os", "sys", "subprocess", "socket", "shutil", "pathlib", "ctypes", "signal",
+    "os", "subprocess", "socket", "shutil", "pathlib", "ctypes", "signal",
     "multiprocessing", "threading", "concurrent", "asyncio", "urllib", "http",
     "ftplib", "smtplib", "poplib", "imaplib", "ssl", "requests", "httpx",
     "importlib", "runpy", "builtins", "__builtin__", "code", "codeop", "pty",
@@ -46,6 +46,7 @@ BLOCKED_ATTRS = {
     "__loader__", "__spec__", "__reduce__", "__reduce_ex__", "__getattribute__",
     "__setattr__", "__delattr__", "__init_subclass__", "gi_frame", "cr_frame",
     "ag_frame", "f_globals", "f_locals", "f_builtins", "f_back",
+    "modules", "meta_path", "path_hooks", "_getframe", "_current_frames",
 }
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -214,7 +215,10 @@ def apply_limits():
         pass
     try:
         base_rss_bytes = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024
-        as_limit = max(MEM_LIMIT_BYTES * 2, base_rss_bytes + MEM_LIMIT_BYTES + (128 * 1024 * 1024))
+        as_limit = max(
+            MEM_LIMIT_BYTES + (512 * 1024 * 1024),
+            base_rss_bytes + MEM_LIMIT_BYTES + (256 * 1024 * 1024),
+        )
         resource.setrlimit(resource.RLIMIT_AS, (as_limit, as_limit))
     except Exception:
         pass
