@@ -45,7 +45,7 @@ export function ProblemWorkspacePage({
   onRequireLogin,
   onSubmissionComplete,
 }: ProblemWorkspaceProps) {
-  const { currentUser, theme, liveJobs, notify, updateStats } = useApp();
+  const { currentUser, theme, liveJobs, notify, updateStats, clearExpiredSession } = useApp();
 
   const isContestMode = Boolean(contestContext);
   const initialTemplate = isContestMode ? '' : problem.starterCode || '';
@@ -217,6 +217,7 @@ export function ProblemWorkspacePage({
       const data = await res.json();
       if (!res.ok) {
         if (res.status === 401) {
+          clearExpiredSession();
           notify('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'error');
           onRequireLogin();
         } else {

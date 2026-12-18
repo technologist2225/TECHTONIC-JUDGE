@@ -67,7 +67,7 @@ function slugify(str: string): string {
 }
 
 export function AdminPage({ onDataChanged, onRequireLogin }: AdminPageProps) {
-  const { currentUser, isStaff, notify } = useApp();
+  const { authReady, currentUser, isStaff, notify } = useApp();
   const [tab, setTab] = useState<'members' | 'submissions' | 'problems' | 'contests'>('members');
 
   const [members, setMembers] = useState<AdminMemberOverview[]>([]);
@@ -180,6 +180,14 @@ export function AdminPage({ onDataChanged, onRequireLogin }: AdminPageProps) {
       totalAc,
     };
   }, [members, submissions]);
+
+  if (!authReady) {
+    return (
+      <div className="max-w-[760px] mx-auto px-4 py-16 text-center text-sm text-[#4A608A] dark:text-[#93ACD6]">
+        Đang khôi phục phiên quản trị...
+      </div>
+    );
+  }
 
   if (!isStaff) {
     return (

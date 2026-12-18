@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { KeyRound, Lock, Search, ShieldCheck, UserCheck, Users } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, Search, ShieldCheck, UserCheck, Users } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { TechTonicLogo } from '../components/TechTonicBrand.tsx';
 
@@ -16,6 +16,8 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
   const [password, setPassword] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
+  const [showMemberPassword, setShowMemberPassword] = useState(false);
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -271,23 +273,33 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
                   <label className="block text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6] mb-1">
                     Mật khẩu
                   </label>
-                  <input
-                    type="password"
-                    required
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={
-                      authStatus?.hasCustomMemberPassword
-                        ? 'Nhập mật khẩu do Ban chủ nhiệm cấp'
-                        : 'Nhập mã lớp của bạn (VD: 52K21.1)'
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] focus:outline-none focus:border-[#0066E6]"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showMemberPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={
+                        authStatus?.hasCustomMemberPassword
+                          ? 'Nhập mật khẩu do Ban chủ nhiệm cấp'
+                          : 'Nhập mã lớp của bạn (VD: 52K21.1)'
+                      }
+                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl text-sm bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] focus:outline-none focus:border-[#0066E6]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowMemberPassword((v) => !v)}
+                      aria-label={showMemberPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#4A608A] dark:text-[#93ACD6] hover:text-[#0033DD] dark:hover:text-[#00BFFF] cursor-pointer"
+                    >
+                      {showMemberPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                   <p className="mt-1.5 text-[11px] text-[#4A608A] dark:text-[#93ACD6] leading-relaxed">
                     {authStatus?.hasCustomMemberPassword
-                      ? 'Mật khẩu phòng thi đã được Ban chủ nhiệm cài đặt riêng.'
-                      : 'Mặc định mật khẩu ban đầu là mã lớp của bạn trong danh sách CLB (hoặc mật khẩu mới nếu Admin đã đổi).'}
+                      ? 'Mật khẩu mặc định do Ban chủ nhiệm cài đặt (hoặc mật khẩu mới nếu bạn đã tự đổi).'
+                      : 'Mặc định mật khẩu ban đầu là mã lớp của bạn trong danh sách CLB (hoặc mật khẩu mới nếu bạn/Admin đã đổi).'}
                   </p>
                 </div>
 
@@ -306,25 +318,29 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
                 </button>
               </form>
             </div>
+          ) : !authStatus ? (
+            <div className="max-w-md mx-auto py-12 text-center text-xs text-[#4A608A] dark:text-[#93ACD6]">
+              Đang kiểm tra trạng thái tài khoản Quản trị viên...
+            </div>
           ) : (
             <form
               onSubmit={handleAdminSubmit}
               className="max-w-md mx-auto bg-[#F4F8FF] dark:bg-[#07122B] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl p-6 space-y-4"
             >
               <div className="flex items-center gap-2.5">
-                {authStatus?.needsAdminSetup ? (
+                {authStatus.needsAdminSetup ? (
                   <KeyRound className="w-5 h-5 text-[#0033DD] dark:text-[#00BFFF]" />
                 ) : (
                   <Lock className="w-5 h-5 text-[#0033DD] dark:text-[#00BFFF]" />
                 )}
                 <div>
                   <h2 className="font-display font-bold text-base text-[#0A1F44] dark:text-white">
-                    {authStatus?.needsAdminSetup
+                    {authStatus.needsAdminSetup
                       ? 'Thiết lập mật khẩu ADMIN lần đầu'
                       : 'Đăng nhập Quản trị viên (ADMIN)'}
                   </h2>
                   <p className="text-xs text-[#4A608A] dark:text-[#93ACD6]">
-                    {authStatus?.needsAdminSetup
+                    {authStatus.needsAdminSetup
                       ? 'Tạo mật khẩu riêng cho tài khoản admin để xem điểm, mã nguồn và quản lý 20 thành viên.'
                       : 'Tài khoản admin có quyền xem bảng điểm, toàn bộ mã nguồn Python của 20 thành viên và đặt lại mật khẩu.'}
                   </p>
@@ -345,27 +361,37 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
 
               <div>
                 <label className="block text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6] mb-1">
-                  {authStatus?.needsAdminSetup ? 'Tạo mật khẩu Admin (tối thiểu 6 ký tự)' : 'Mật khẩu Admin'}
+                  {authStatus.needsAdminSetup ? 'Tạo mật khẩu Admin (tối thiểu 6 ký tự)' : 'Mật khẩu Admin'}
                 </label>
-                <input
-                  type="password"
-                  required
-                  minLength={authStatus?.needsAdminSetup ? 6 : 1}
-                  autoComplete={authStatus?.needsAdminSetup ? 'new-password' : 'current-password'}
-                  value={adminPassword}
-                  onChange={(e) => setAdminPassword(e.target.value)}
-                  placeholder="Nhập mật khẩu Admin..."
-                  className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] focus:outline-none focus:border-[#0066E6]"
-                />
+                <div className="relative">
+                  <input
+                    type={showAdminPassword ? 'text' : 'password'}
+                    required
+                    minLength={authStatus.needsAdminSetup ? 6 : 1}
+                    autoComplete={authStatus.needsAdminSetup ? 'new-password' : 'current-password'}
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="Nhập mật khẩu Admin..."
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl text-sm bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] focus:outline-none focus:border-[#0066E6]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminPassword((v) => !v)}
+                    aria-label={showAdminPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#4A608A] dark:text-[#93ACD6] hover:text-[#0033DD] dark:hover:text-[#00BFFF] cursor-pointer"
+                  >
+                    {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
-              {authStatus?.needsAdminSetup && (
+              {authStatus.needsAdminSetup && (
                 <div>
                   <label className="block text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6] mb-1">
                     Nhập lại mật khẩu Admin
                   </label>
                   <input
-                    type="password"
+                    type={showAdminPassword ? 'text' : 'password'}
                     required
                     minLength={6}
                     autoComplete="new-password"

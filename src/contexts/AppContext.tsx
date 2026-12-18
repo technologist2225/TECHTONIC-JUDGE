@@ -4,6 +4,7 @@ import {
   fetchAuthStatus,
   fetchCurrentSession,
   loginWithAccount,
+  logoutSessionApi,
   setupInitialAdmin,
   type AuthStatusResponse,
   type RosterAccount,
@@ -31,6 +32,7 @@ interface AppContextValue {
   login: (username: string, password: string) => Promise<RosterAccount>;
   setupAdmin: (password: string) => Promise<RosterAccount>;
   logout: () => void;
+  clearExpiredSession: () => void;
   updateStats: (stats: PublicProfile | null) => void;
   refreshProfile: () => Promise<void>;
   liveJobs: Record<string, JudgeProgressEvent>;
@@ -91,66 +93,117 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const buildFallbackProfile = useCallback((user: RosterAccount): PublicProfile => {
+    return {
+      uid: user.uid,
+      displayName: user.displayName,
+      handle: user.username,
+      role: user.role,
+      solvedCount: 0,
+      totalSubmissions: 0,
+      acSubmissions: 0,
+      totalScore: 0,
+      solvedProblemIds: [],
+    };
+  }, []);
+
   const refreshAuthStatus = useCallback(async () => {
     try {
       const status = await fetchAuthStatus();
       setAuthStatus(status);
     } catch {
       // Ignore transient network errors
-    } finally {
-      setAuthReady(true);
     }
   }, []);
 
+  const lastSessionCheckRef = useRef<number>(0);
+
   useEffect(() => {
-    void refreshAuthStatus();
-  }, [refreshAuthStatus]);
+    let active = true;
+    const bootstrapAuth = async () => {
+      try {
+        const [statusRes, sessionRes] = await Promise.allSettled([
+          fetchAuthStatus(),
+          fetchCurrentSession(),
+        ]);
+        if (!active) return;
+        if (statusRes.status === 'fulfilled') {
+          setAuthStatus(statusRes.value);
+        }
+        if (sessionRes.status === 'fulfilled' && sessionRes.value.status === 'ok') {
+          setCurrentUser(sessionRes.value.user);
+          setPublicProfile(
+            sessionRes.value.stats || buildFallbackProfile(sessionRes.value.user),
+          );
+          lastSessionCheckRef.current = Date.now();
+        }
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    };
+    void bootstrapAuth();
+    return () => {
+      active = false;
+    };
+  }, [buildFallbackProfile]);
 
-  const login = useCallback(async (username: string, password: string): Promise<RosterAccount> => {
-    const { user, stats } = await loginWithAccount(username, password);
-    setCurrentUser(user);
-    setPublicProfile(
-      stats || {
-        uid: user.uid,
-        displayName: user.displayName,
-        handle: user.username,
-        role: user.role,
-        solvedCount: 0,
-        totalSubmissions: 0,
-        acSubmissions: 0,
-        totalScore: 0,
-        solvedProblemIds: [],
-      },
-    );
-    return user;
-  }, []);
+  useEffect(() => {
+    if (!currentUser) return;
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSessionCheckRef.current < 15 * 60 * 1000) return;
+      lastSessionCheckRef.current = Date.now();
+      void fetchCurrentSession().then((res) => {
+        if (res.status === 'ok') {
+          setCurrentUser(res.user);
+          setPublicProfile(res.stats || buildFallbackProfile(res.user));
+        } else if (res.status === 'unauthenticated') {
+          setCurrentUser(null);
+          setPublicProfile(null);
+          notify('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'info');
+        }
+      });
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [buildFallbackProfile, currentUser, notify]);
 
-  const setupAdmin = useCallback(async (password: string): Promise<RosterAccount> => {
-    const { user, stats } = await setupInitialAdmin(password);
-    setCurrentUser(user);
-    setPublicProfile(
-      stats || {
-        uid: user.uid,
-        displayName: user.displayName,
-        handle: user.username,
-        role: user.role,
-        solvedCount: 0,
-        totalSubmissions: 0,
-        acSubmissions: 0,
-        totalScore: 0,
-        solvedProblemIds: [],
-      },
-    );
-    await refreshAuthStatus();
-    return user;
-  }, [refreshAuthStatus]);
+  const login = useCallback(
+    async (username: string, password: string): Promise<RosterAccount> => {
+      const { user, stats } = await loginWithAccount(username, password);
+      setCurrentUser(user);
+      setPublicProfile(stats || buildFallbackProfile(user));
+      lastSessionCheckRef.current = Date.now();
+      return user;
+    },
+    [buildFallbackProfile],
+  );
+
+  const setupAdmin = useCallback(
+    async (password: string): Promise<RosterAccount> => {
+      const { user, stats } = await setupInitialAdmin(password);
+      setCurrentUser(user);
+      setPublicProfile(stats || buildFallbackProfile(user));
+      lastSessionCheckRef.current = Date.now();
+      await refreshAuthStatus();
+      return user;
+    },
+    [buildFallbackProfile, refreshAuthStatus],
+  );
 
   const logout = useCallback(() => {
     clearSessionToken();
     setCurrentUser(null);
     setPublicProfile(null);
+    void logoutSessionApi();
     notify('Đã đăng xuất khỏi phiên làm việc.', 'info');
   }, [notify]);
+
+  const clearExpiredSession = useCallback(() => {
+    clearSessionToken();
+    setCurrentUser(null);
+    setPublicProfile(null);
+  }, []);
 
   const updateStats = useCallback((stats: PublicProfile | null) => {
     if (stats) {
@@ -160,10 +213,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     const res = await fetchCurrentSession();
-    if (!res) return;
-    setCurrentUser(res.user);
-    if (res.stats) setPublicProfile(res.stats);
-  }, []);
+    if (res.status === 'ok') {
+      lastSessionCheckRef.current = Date.now();
+      setCurrentUser(res.user);
+      setPublicProfile(res.stats || buildFallbackProfile(res.user));
+    } else if (res.status === 'unauthenticated') {
+      setCurrentUser(null);
+      setPublicProfile(null);
+    }
+  }, [buildFallbackProfile]);
 
   // Real-time WebSocket connection for live Judge Queue updates
   const wsRef = useRef<WebSocket | null>(null);
@@ -248,6 +306,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         login,
         setupAdmin,
         logout,
+        clearExpiredSession,
         updateStats,
         refreshProfile,
         liveJobs,

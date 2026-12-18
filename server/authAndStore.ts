@@ -32,10 +32,30 @@ const ROSTER_PATH = path.resolve(DATA_DIR, 'members-roster.json');
 const AUTH_STATE_PATH = path.resolve(DATA_DIR, 'auth-state.json');
 const SUBMISSIONS_STORE_PATH = path.resolve(DATA_DIR, 'submissions-store.json');
 
-// Session signing key: reads process.env.SESSION_SECRET with an in-memory random fallback
-const SESSION_SIGNING_KEY =
-  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+// Session cookie & signing key (kept strictly in memory; deterministic when env secrets are configured
+// so server restarts and serverless cold starts do not invalidate active member sessions).
+export const SESSION_COOKIE_NAME = 'tt_judge_session';
+export const SESSION_TTL_SEC = 7 * 24 * 60 * 60;
+const SESSION_TTL_MS = SESSION_TTL_SEC * 1000;
+
+function resolveSessionSigningKey(): string {
+  const explicitSecret = (process.env.SESSION_SECRET || '').trim();
+  if (explicitSecret) return explicitSecret;
+
+  const envSeed =
+    (process.env.ADMIN_PASSWORD || '').trim() ||
+    (process.env.MEMBER_DEFAULT_PASSWORD || '').trim();
+  if (envSeed) {
+    return crypto
+      .createHmac('sha256', envSeed)
+      .update('techtonic-session-signing-v1')
+      .digest('hex');
+  }
+
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SIGNING_KEY = resolveSessionSigningKey();
 
 let cachedRoster: RosterAccount[] | null = null;
 
@@ -113,13 +133,23 @@ async function writeAuthState(state: AuthStateFile): Promise<void> {
   await fs.rename(tmp, target);
 }
 
+let authStateWriteQueue: Promise<unknown> = Promise.resolve();
+
+function withAuthStateLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = authStateWriteQueue.then(fn, fn);
+  authStateWriteQueue = next.catch(() => {});
+  return next;
+}
+
 export async function getAuthStatus(): Promise<{
   needsAdminSetup: boolean;
   hasCustomMemberPassword: boolean;
+  adminPasswordManagedByEnv: boolean;
   members: { stt: number; uid: string; username: string; displayName: string; className: string }[];
 }> {
   const [roster, state] = await Promise.all([loadRoster(), readAuthState()]);
   const envAdminPass = (process.env.ADMIN_PASSWORD || '').trim();
+  const adminPasswordManagedByEnv = Boolean(envAdminPass);
   const needsAdminSetup = !envAdminPass && !state.adminPasswordHash;
   const hasCustomMemberPassword = Boolean((process.env.MEMBER_DEFAULT_PASSWORD || '').trim());
   const members = roster
@@ -132,7 +162,7 @@ export async function getAuthStatus(): Promise<{
       displayName,
       className,
     }));
-  return { needsAdminSetup, hasCustomMemberPassword, members };
+  return { needsAdminSetup, hasCustomMemberPassword, adminPasswordManagedByEnv, members };
 }
 
 export async function claimInitialAdminPassword(password: string): Promise<{ ok: boolean; error?: string }> {
@@ -144,13 +174,15 @@ export async function claimInitialAdminPassword(password: string): Promise<{ ok:
   if (envAdminPass) {
     return { ok: false, error: 'Mật khẩu Admin đã được cấu hình sẵn trên máy chủ.' };
   }
-  const state = await readAuthState();
-  if (state.adminPasswordHash) {
-    return { ok: false, error: 'Mật khẩu Admin đã được thiết lập trước đó.' };
-  }
-  state.adminPasswordHash = hashPassword(clean);
-  await writeAuthState(state);
-  return { ok: true };
+  return withAuthStateLock(async () => {
+    const state = await readAuthState();
+    if (state.adminPasswordHash) {
+      return { ok: false, error: 'Mật khẩu Admin đã được thiết lập trước đó.' };
+    }
+    state.adminPasswordHash = hashPassword(clean);
+    await writeAuthState(state);
+    return { ok: true };
+  });
 }
 
 export async function setMemberPasswordByAdmin(
@@ -165,13 +197,15 @@ export async function setMemberPasswordByAdmin(
   if (!account || account.role === 'admin') {
     return { ok: false, error: 'Không tìm thấy tài khoản thành viên.' };
   }
-  const state = await readAuthState();
-  state.memberPasswordHashes = {
-    ...(state.memberPasswordHashes || {}),
-    [uid]: hashPassword(clean),
-  };
-  await writeAuthState(state);
-  return { ok: true };
+  return withAuthStateLock(async () => {
+    const state = await readAuthState();
+    state.memberPasswordHashes = {
+      ...(state.memberPasswordHashes || {}),
+      [uid]: hashPassword(clean),
+    };
+    await writeAuthState(state);
+    return { ok: true };
+  });
 }
 
 export async function changeOwnPassword(
@@ -201,23 +235,25 @@ export async function changeOwnPassword(
     return { ok: false, error: 'Mật khẩu mới phải khác mật khẩu hiện tại.' };
   }
 
-  const state = await readAuthState();
-  if (account.role === 'admin') {
-    if ((process.env.ADMIN_PASSWORD || '').trim()) {
-      return {
-        ok: false,
-        error: 'Mật khẩu Admin đang được cấu hình cố định qua biến môi trường ADMIN_PASSWORD trên máy chủ.',
+  return withAuthStateLock(async () => {
+    const state = await readAuthState();
+    if (account.role === 'admin') {
+      if ((process.env.ADMIN_PASSWORD || '').trim()) {
+        return {
+          ok: false,
+          error: 'Mật khẩu Admin đang được cấu hình cố định qua biến môi trường ADMIN_PASSWORD trên máy chủ.',
+        };
+      }
+      state.adminPasswordHash = hashPassword(cleanNew);
+    } else {
+      state.memberPasswordHashes = {
+        ...(state.memberPasswordHashes || {}),
+        [account.uid]: hashPassword(cleanNew),
       };
     }
-    state.adminPasswordHash = hashPassword(cleanNew);
-  } else {
-    state.memberPasswordHashes = {
-      ...(state.memberPasswordHashes || {}),
-      [account.uid]: hashPassword(cleanNew),
-    };
-  }
-  await writeAuthState(state);
-  return { ok: true };
+    await writeAuthState(state);
+    return { ok: true };
+  });
 }
 
 export async function verifyAccountCredentials(

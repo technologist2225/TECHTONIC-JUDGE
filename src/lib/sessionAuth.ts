@@ -20,6 +20,7 @@ export interface RosterMemberSummary {
 export interface AuthStatusResponse {
   needsAdminSetup: boolean;
   hasCustomMemberPassword: boolean;
+  adminPasswordManagedByEnv?: boolean;
   members: RosterMemberSummary[];
 }
 
@@ -80,17 +81,37 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   if (!headers.has('Content-Type') && init.body && typeof init.body === 'string') {
     headers.set('Content-Type', 'application/json');
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'TechTonicJudge');
+  }
   if (inMemorySessionToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${inMemorySessionToken}`);
   }
-  return fetch(resolveApiUrl(path), { ...init, headers });
+  return fetch(resolveApiUrl(path), {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
 }
+
+async function parseJsonSafe<T>(res: Response): Promise<T | null> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+export type SessionCheckResult =
+  | { status: 'ok'; user: RosterAccount; stats: PublicProfile | null }
+  | { status: 'unauthenticated' }
+  | { status: 'error' };
 
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
   const res = await apiFetch('/api/auth/status');
-  const data = (await res.json()) as AuthStatusResponse & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Không thể tải danh sách tài khoản CLB.');
+  const data = await parseJsonSafe<AuthStatusResponse & { error?: string }>(res);
+  if (!res.ok || !data) {
+    throw new Error(data?.error || 'Không thể tải danh sách tài khoản CLB.');
   }
   return data;
 }
@@ -103,14 +124,16 @@ export async function loginWithAccount(
     method: 'POST',
     body: JSON.stringify({ username, password }),
   });
-  const data = (await res.json()) as {
+  const data = await parseJsonSafe<{
     token?: string;
     user?: RosterAccount;
     stats?: PublicProfile | null;
     error?: string;
-  };
-  if (!res.ok || !data.token || !data.user) {
-    throw new Error(data.error || 'Đăng nhập thất bại.');
+  }>(res);
+  if (!res.ok || !data?.token || !data?.user) {
+    throw new Error(
+      data?.error || 'Máy chủ đang bận hoặc không phản hồi. Vui lòng thử lại sau vài giây.',
+    );
   }
   setSessionToken(data.token);
   return { token: data.token, user: data.user, stats: data.stats || null };
@@ -123,31 +146,53 @@ export async function setupInitialAdmin(
     method: 'POST',
     body: JSON.stringify({ password }),
   });
-  const data = (await res.json()) as {
+  const data = await parseJsonSafe<{
     token?: string;
     user?: RosterAccount;
     stats?: PublicProfile | null;
     error?: string;
-  };
-  if (!res.ok || !data.token || !data.user) {
-    throw new Error(data.error || 'Không thể thiết lập mật khẩu Admin.');
+  }>(res);
+  if (!res.ok || !data?.token || !data?.user) {
+    throw new Error(data?.error || 'Không thể thiết lập mật khẩu Admin.');
   }
   setSessionToken(data.token);
   return { token: data.token, user: data.user, stats: data.stats || null };
 }
 
-export async function fetchCurrentSession(): Promise<{
-  user: RosterAccount;
-  stats: PublicProfile | null;
-} | null> {
-  if (!inMemorySessionToken) return null;
-  const res = await apiFetch('/api/auth/me');
-  if (!res.ok) {
-    if (res.status === 401) clearSessionToken();
-    return null;
+export async function fetchCurrentSession(): Promise<SessionCheckResult> {
+  try {
+    const res = await apiFetch('/api/auth/me');
+    if (res.status === 401) {
+      clearSessionToken();
+      return { status: 'unauthenticated' };
+    }
+    if (!res.ok) {
+      return { status: 'error' };
+    }
+    const data = await parseJsonSafe<{
+      token?: string;
+      user?: RosterAccount;
+      stats?: PublicProfile | null;
+    }>(res);
+    if (!data?.user) return { status: 'error' };
+    if (data.token) setSessionToken(data.token);
+    return { status: 'ok', user: data.user, stats: data.stats || null };
+  } catch {
+    return { status: 'error' };
   }
-  const data = (await res.json()) as { user: RosterAccount; stats: PublicProfile | null };
-  return data;
+}
+
+export async function logoutSessionApi(): Promise<void> {
+  try {
+    await apiFetch('/api/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  } catch {
+    // Ignore network errors during logout cleanup
+  } finally {
+    clearSessionToken();
+  }
 }
 
 export async function fetchServerSubmissions(filters?: {
@@ -215,9 +260,9 @@ export async function resetMemberPasswordApi(uid: string, password: string): Pro
     method: 'POST',
     body: JSON.stringify({ password }),
   });
-  const data = (await res.json()) as { ok?: boolean; error?: string };
+  const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
   if (!res.ok) {
-    throw new Error(data.error || 'Không thể đổi mật khẩu thành viên.');
+    throw new Error(data?.error || 'Không thể đổi mật khẩu thành viên.');
   }
 }
 
@@ -229,8 +274,8 @@ export async function changeMyPasswordApi(
     method: 'POST',
     body: JSON.stringify({ currentPassword, newPassword }),
   });
-  const data = (await res.json()) as { ok?: boolean; error?: string };
+  const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
   if (!res.ok) {
-    throw new Error(data.error || 'Không thể đổi mật khẩu.');
+    throw new Error(data?.error || 'Không thể đổi mật khẩu.');
   }
 }

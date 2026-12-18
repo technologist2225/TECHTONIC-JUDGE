@@ -21,7 +21,7 @@ interface NavbarProps {
 }
 
 export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
-  const { currentUser, isStaff, theme, toggleTheme, logout } = useApp();
+  const { authReady, currentUser, isStaff, theme, toggleTheme, logout } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const navItems: { id: NavRoute; label: string }[] = [
@@ -89,7 +89,12 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          {currentUser ? (
+          {!authReady ? (
+            <div
+              aria-hidden="true"
+              className="hidden sm:block h-9 w-28 rounded-xl bg-white/15 animate-pulse shrink-0"
+            />
+          ) : currentUser ? (
             <div className="hidden sm:flex items-center gap-2">
               <button
                 type="button"

@@ -10,7 +10,7 @@ interface ProfilePageProps {
 }
 
 export function ProfilePage({ onRequireLogin }: ProfilePageProps) {
-  const { currentUser, publicProfile, logout, notify } = useApp();
+  const { authReady, authStatus, currentUser, publicProfile, logout, notify } = useApp();
   const [recentSubs, setRecentSubs] = useState<Submission[]>([]);
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -36,6 +36,14 @@ export function ProfilePage({ onRequireLogin }: ProfilePageProps) {
       active = false;
     };
   }, [currentUser, publicProfile?.totalSubmissions]);
+
+  if (!authReady) {
+    return (
+      <div className="max-w-[720px] mx-auto px-4 py-16 text-center text-sm text-[#4A608A] dark:text-[#93ACD6]">
+        Đang khôi phục phiên đăng nhập...
+      </div>
+    );
+  }
 
   if (!currentUser || !publicProfile) {
     return (
@@ -175,27 +183,41 @@ export function ProfilePage({ onRequireLogin }: ProfilePageProps) {
             </dl>
           </div>
 
-          {/* Self-Service Change Password Form */}
-          <form
-            onSubmit={handleChangePassword}
-            className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
+          {/* Self-Service Change Password Card */}
+          {currentUser.role === 'admin' && authStatus?.adminPasswordManagedByEnv ? (
+            <div className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl p-6 space-y-3">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-5 h-5 text-[#0033DD] dark:text-[#00BFFF]" />
                 <h2 className="font-display font-bold text-lg text-[#0A1F44] dark:text-white">
-                  Đổi mật khẩu
+                  Mật khẩu Quản trị viên
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowPasswords((v) => !v)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6] hover:text-[#0033DD] dark:hover:text-[#00BFFF] cursor-pointer"
-              >
-                {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span>{showPasswords ? 'Ẩn' : 'Hiện'}</span>
-              </button>
+              <p className="text-sm text-[#4A608A] dark:text-[#93ACD6] leading-relaxed">
+                Mật khẩu tài khoản <span className="font-mono font-bold text-[#0A1F44] dark:text-white">admin</span> hiện đang được cấu hình cố định qua biến môi trường{' '}
+                <span className="font-mono font-semibold text-[#0033DD] dark:text-[#00BFFF]">ADMIN_PASSWORD</span> trên máy chủ. Để thay đổi, hãy cập nhật trực tiếp trong phần Secrets / Environment Variables của hệ thống.
+              </p>
             </div>
+          ) : (
+            <form
+              onSubmit={handleChangePassword}
+              className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-5 h-5 text-[#0033DD] dark:text-[#00BFFF]" />
+                  <h2 className="font-display font-bold text-lg text-[#0A1F44] dark:text-white">
+                    Đổi mật khẩu
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPasswords((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6] hover:text-[#0033DD] dark:hover:text-[#00BFFF] cursor-pointer"
+                >
+                  {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>{showPasswords ? 'Ẩn' : 'Hiện'}</span>
+                </button>
+              </div>
 
             <div>
               <label className="block text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6] mb-1">
@@ -275,6 +297,7 @@ export function ProfilePage({ onRequireLogin }: ProfilePageProps) {
               {changingPwd ? 'Đang cập nhật...' : 'Cập nhật mật khẩu mới'}
             </button>
           </form>
+          )}
         </div>
 
         <div className="lg:col-span-7 bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl overflow-hidden">

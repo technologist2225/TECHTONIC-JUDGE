@@ -23,7 +23,10 @@ import uuid
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_CODE_CHARS = 65536
 MAX_OUTPUT_CHARS = 256 * 1024
-SESSION_TTL_MS = 24 * 60 * 60 * 1000
+SESSION_COOKIE_NAME = "tt_judge_session"
+SESSION_TTL_SEC = 7 * 24 * 60 * 60
+SESSION_TTL_MS = SESSION_TTL_SEC * 1000
+CSRF_HEADER_VALUE = "TechTonicJudge"
 
 BLOCKED_MODULES = {
     "os", "subprocess", "socket", "shutil", "pathlib", "ctypes", "signal",
@@ -58,9 +61,24 @@ TMP_VAULT_PATH = "/tmp/tt_judge_testcases.json"
 TMP_AUTH_STATE_PATH = "/tmp/tt_judge_auth_state.json"
 TMP_SUBMISSIONS_STORE_PATH = "/tmp/tt_judge_submissions_store.json"
 
-SESSION_SIGNING_KEY = (
-    os.environ.get("SESSION_SECRET", "").strip() or secrets.token_hex(32)
-).encode("utf-8")
+def _resolve_session_signing_key() -> bytes:
+    explicit = os.environ.get("SESSION_SECRET", "").strip()
+    if explicit:
+        return explicit.encode("utf-8")
+    env_seed = (
+        os.environ.get("ADMIN_PASSWORD", "").strip()
+        or os.environ.get("MEMBER_DEFAULT_PASSWORD", "").strip()
+    )
+    if env_seed:
+        return hmac.new(
+            env_seed.encode("utf-8"),
+            b"techtonic-session-signing-v1",
+            hashlib.sha256,
+        ).hexdigest().encode("utf-8")
+    return secrets.token_hex(32).encode("utf-8")
+
+
+SESSION_SIGNING_KEY = _resolve_session_signing_key()
 
 
 def _load_roster() -> list[dict]:
@@ -827,11 +845,19 @@ def _verify_credentials(username: str, password: str) -> tuple[dict | None, str 
 
 
 class handler(BaseHTTPRequestHandler):
-    def _send_json(self, status_code: int, payload: dict) -> None:
+    def _send_json(
+        self,
+        status_code: int,
+        payload: dict,
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -852,18 +878,88 @@ class handler(BaseHTTPRequestHandler):
         except Exception:
             return None, "Không thể đọc dữ liệu JSON."
 
-    def _extract_bearer(self) -> str:
+    def _parse_cookies(self) -> dict[str, str]:
+        raw = self.headers.get("Cookie", "")
+        result: dict[str, str] = {}
+        if not raw:
+            return result
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            key = k.strip()
+            if not key:
+                continue
+            result[key] = urllib.parse.unquote(v.strip())
+        return result
+
+    def _extract_session_token(self) -> tuple[str, str]:
         auth_header = self.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
-            return auth_header[7:].strip()
-        return ""
+            bearer = auth_header[7:].strip()
+            if bearer:
+                return bearer, "bearer"
+        cookies = self._parse_cookies()
+        cookie_token = cookies.get(SESSION_COOKIE_NAME, "").strip()
+        if cookie_token:
+            return cookie_token, "cookie"
+        return "", "none"
+
+    def _is_https_request(self) -> bool:
+        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+        if any(p.strip() == "https" for p in proto.split(",")):
+            return True
+        return bool(os.environ.get("VERCEL"))
+
+    def _build_session_cookie(self, value: str, max_age_sec: int) -> str:
+        attrs = [
+            f"{SESSION_COOKIE_NAME}={urllib.parse.quote(value, safe='')}",
+            "Path=/",
+            "HttpOnly",
+            f"Max-Age={max(0, int(max_age_sec))}",
+        ]
+        if self._is_https_request():
+            attrs.extend(["Secure", "SameSite=None", "Partitioned"])
+        else:
+            attrs.append("SameSite=Lax")
+        return "; ".join(attrs)
+
+    def _verify_cookie_csrf(self) -> bool:
+        method = (self.command or "GET").upper()
+        if method in ("GET", "HEAD", "OPTIONS"):
+            return True
+        if (self.headers.get("X-Requested-With") or "").strip() == CSRF_HEADER_VALUE:
+            return True
+        origin = (self.headers.get("Origin") or "").strip()
+        host = (
+            (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "")
+            .split(",")[0]
+            .strip()
+            .lower()
+        )
+        if origin and host:
+            try:
+                if urllib.parse.urlparse(origin).netloc.lower() == host:
+                    return True
+            except Exception:
+                return False
+        return False
 
     def _require_session(self) -> dict | None:
-        session = _verify_session_token(self._extract_bearer())
+        token, source = self._extract_session_token()
+        if source == "cookie" and not self._verify_cookie_csrf():
+            self._send_json(
+                403,
+                {"error": "Yêu cầu không hợp lệ (kiểm tra nguồn gốc thất bại). Vui lòng tải lại trang."},
+            )
+            return None
+        session = _verify_session_token(token)
         if not session:
+            extra = [("Set-Cookie", self._build_session_cookie("", 0))] if source == "cookie" else None
             self._send_json(
                 401,
                 {"error": "Vui lòng đăng nhập tài khoản CLB TechTonic để thực hiện thao tác này."},
+                extra_headers=extra,
             )
             return None
         return session
@@ -914,6 +1010,7 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 "needsAdminSetup": (not env_admin) and (not state.get("adminPasswordHash")),
                 "hasCustomMemberPassword": bool(env_member),
+                "adminPasswordManagedByEnv": bool(env_admin),
                 "members": members,
             })
             return
@@ -924,9 +1021,22 @@ class handler(BaseHTTPRequestHandler):
                 return
             acc = _find_account_by_uid(session["uid"])
             if not acc:
-                self._send_json(401, {"error": "Tài khoản không tồn tại."})
+                self._send_json(
+                    401,
+                    {"error": "Tài khoản không tồn tại."},
+                    extra_headers=[("Set-Cookie", self._build_session_cookie("", 0))],
+                )
                 return
-            self._send_json(200, {"user": acc, "stats": _build_member_stats(acc["uid"])})
+            fresh_token = _create_session_token(acc)
+            self._send_json(
+                200,
+                {
+                    "token": fresh_token,
+                    "user": acc,
+                    "stats": _build_member_stats(acc["uid"]),
+                },
+                extra_headers=[("Set-Cookie", self._build_session_cookie(fresh_token, SESSION_TTL_SEC))],
+            )
             return
 
         if path == "/api/submissions":
@@ -1021,11 +1131,16 @@ class handler(BaseHTTPRequestHandler):
             if not admin_acc:
                 self._send_json(500, {"error": "Không tìm thấy tài khoản Admin."})
                 return
-            self._send_json(200, {
-                "token": _create_session_token(admin_acc),
-                "user": admin_acc,
-                "stats": _build_member_stats("admin"),
-            })
+            token = _create_session_token(admin_acc)
+            self._send_json(
+                200,
+                {
+                    "token": token,
+                    "user": admin_acc,
+                    "stats": _build_member_stats("admin"),
+                },
+                extra_headers=[("Set-Cookie", self._build_session_cookie(token, SESSION_TTL_SEC))],
+            )
             return
 
         if path == "/api/auth/login":
@@ -1038,11 +1153,31 @@ class handler(BaseHTTPRequestHandler):
             if login_err or not acc:
                 self._send_json(401, {"error": login_err or "Đăng nhập thất bại."})
                 return
-            self._send_json(200, {
-                "token": _create_session_token(acc),
-                "user": acc,
-                "stats": _build_member_stats(acc["uid"]),
-            })
+            token = _create_session_token(acc)
+            self._send_json(
+                200,
+                {
+                    "token": token,
+                    "user": acc,
+                    "stats": _build_member_stats(acc["uid"]),
+                },
+                extra_headers=[("Set-Cookie", self._build_session_cookie(token, SESSION_TTL_SEC))],
+            )
+            return
+
+        if path == "/api/auth/logout":
+            _, source = self._extract_session_token()
+            if source == "cookie" and not self._verify_cookie_csrf():
+                self._send_json(
+                    403,
+                    {"error": "Yêu cầu không hợp lệ (kiểm tra nguồn gốc thất bại). Vui lòng tải lại trang."},
+                )
+                return
+            self._send_json(
+                200,
+                {"ok": True},
+                extra_headers=[("Set-Cookie", self._build_session_cookie("", 0))],
+            )
             return
 
         if path == "/api/auth/change-password":

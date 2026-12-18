@@ -17,6 +17,8 @@ import {
   listServerContestParticipants,
   listServerSubmissions,
   recordServerSubmission,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_SEC,
   setMemberPasswordByAdmin,
   verifyAccountCredentials,
   verifySessionToken,
@@ -37,15 +39,89 @@ interface SessionRequest extends Request {
   session?: SessionPayload;
 }
 
-function extractBearer(req: Request): string {
+const CSRF_HEADER_NAME = 'x-requested-with';
+const CSRF_HEADER_VALUE = 'TechTonicJudge';
+
+function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function extractSessionToken(req: Request): { token: string; source: 'bearer' | 'cookie' | 'none' } {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return '';
-  return authHeader.slice('Bearer '.length).trim();
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer) return { token: bearer, source: 'bearer' };
+  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = (cookies[SESSION_COOKIE_NAME] || '').trim();
+  if (cookieToken) return { token: cookieToken, source: 'cookie' };
+  return { token: '', source: 'none' };
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const forwarded = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return forwarded.split(',').some((part) => part.trim() === 'https');
+}
+
+function buildSessionCookie(req: Request, value: string, maxAgeSec: number): string {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`,
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  return attrs.join('; ');
+}
+
+function verifyCookieCsrf(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+
+  const customHeader = String(req.headers[CSRF_HEADER_NAME] || '').trim();
+  if (customHeader === CSRF_HEADER_VALUE) return true;
+
+  const origin = req.headers.origin;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (origin && host) {
+    try {
+      if (new URL(origin).host.toLowerCase() === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function attachSessionOptional(req: SessionRequest, _res: Response, next: NextFunction) {
-  const token = extractBearer(req);
+  const { token, source } = extractSessionToken(req);
   if (token) {
+    if (source === 'cookie' && !verifyCookieCsrf(req)) {
+      next();
+      return;
+    }
     const payload = verifySessionToken(token);
     if (payload) req.session = payload;
   }
@@ -53,9 +129,18 @@ function attachSessionOptional(req: SessionRequest, _res: Response, next: NextFu
 }
 
 function requireSession(req: SessionRequest, res: Response, next: NextFunction) {
-  const token = extractBearer(req);
+  const { token, source } = extractSessionToken(req);
+  if (source === 'cookie' && !verifyCookieCsrf(req)) {
+    res.status(403).json({
+      error: 'Yêu cầu không hợp lệ (kiểm tra nguồn gốc thất bại). Vui lòng tải lại trang.',
+    });
+    return;
+  }
   const payload = verifySessionToken(token);
   if (!payload) {
+    if (source === 'cookie') {
+      res.setHeader('Set-Cookie', buildSessionCookie(req, '', 0));
+    }
     res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản CLB TechTonic để thực hiện thao tác này.' });
     return;
   }
@@ -85,9 +170,10 @@ async function startServer() {
       const origin = req.headers.origin;
       if (origin && allowedOrigins.includes(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Requested-With');
       }
       if (req.method === 'OPTIONS') {
         res.status(204).end();
@@ -157,21 +243,31 @@ async function startServer() {
     }
     const token = createSessionToken(adminAcc);
     const stats = await buildMemberStats(adminAcc.uid);
+    res.setHeader('Set-Cookie', buildSessionCookie(req, token, SESSION_TTL_SEC));
     res.json({ token, user: adminAcc, stats });
   });
 
   app.post('/api/auth/login', async (req, res) => {
-    const limit = rateLimiter.check(`login:${req.ip || 'anon'}`, 25, 5 * 60_000);
-    if (!limit.allowed) {
-      res.status(429).json({
-        error: `Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi ${limit.retryAfterSec} giây.`,
-      });
-      return;
-    }
-
     const { username, password } = req.body as { username?: unknown; password?: unknown };
     if (typeof username !== 'string' || typeof password !== 'string') {
       res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên tài khoản và mật khẩu.' });
+      return;
+    }
+
+    const ipKey = req.ip || 'anon';
+    const userKey = username.trim().toLowerCase().slice(0, 64) || 'unknown';
+    const ipLimit = rateLimiter.check(`login-ip:${ipKey}`, 150, 5 * 60_000);
+    if (!ipLimit.allowed) {
+      res.status(429).json({
+        error: `Quá nhiều lượt đăng nhập từ mạng này. Vui lòng đợi ${ipLimit.retryAfterSec} giây.`,
+      });
+      return;
+    }
+    const accountLimit = rateLimiter.check(`login-acc:${ipKey}:${userKey}`, 15, 5 * 60_000);
+    if (!accountLimit.allowed) {
+      res.status(429).json({
+        error: `Bạn đã thử đăng nhập tài khoản này quá nhiều lần. Vui lòng đợi ${accountLimit.retryAfterSec} giây.`,
+      });
       return;
     }
 
@@ -183,18 +279,34 @@ async function startServer() {
 
     const token = createSessionToken(verified.account);
     const stats = await buildMemberStats(verified.account.uid);
+    res.setHeader('Set-Cookie', buildSessionCookie(req, token, SESSION_TTL_SEC));
     res.json({ token, user: verified.account, stats });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const { source } = extractSessionToken(req);
+    if (source === 'cookie' && !verifyCookieCsrf(req)) {
+      res.status(403).json({
+        error: 'Yêu cầu không hợp lệ (kiểm tra nguồn gốc thất bại). Vui lòng tải lại trang.',
+      });
+      return;
+    }
+    res.setHeader('Set-Cookie', buildSessionCookie(req, '', 0));
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/me', requireSession, async (req: SessionRequest, res) => {
     const session = req.session!;
     const account = await findAccountByUid(session.uid);
     if (!account) {
+      res.setHeader('Set-Cookie', buildSessionCookie(req, '', 0));
       res.status(401).json({ error: 'Tài khoản không tồn tại.' });
       return;
     }
+    const freshToken = createSessionToken(account);
     const stats = await buildMemberStats(account.uid);
-    res.json({ user: account, stats });
+    res.setHeader('Set-Cookie', buildSessionCookie(req, freshToken, SESSION_TTL_SEC));
+    res.json({ token: freshToken, user: account, stats });
   });
 
   app.post('/api/auth/change-password', requireSession, async (req: SessionRequest, res) => {
