@@ -4,11 +4,12 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Footer } from './components/Footer.tsx';
 import { Navbar, type NavRoute } from './components/Navbar.tsx';
 import { AppProvider, useApp } from './contexts/AppContext.tsx';
-import { listContests, listProblems } from './lib/firestoreService.ts';
+import { listContests, listProblems } from './lib/catalogService.ts';
 import { AdminPage } from './pages/AdminPage.tsx';
 import { ContestDetailPage, ContestsPage } from './pages/ContestsPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import { LeaderboardPage } from './pages/LeaderboardPage.tsx';
+import { LoginPage } from './pages/LoginPage.tsx';
 import { ProblemWorkspacePage } from './pages/ProblemWorkspacePage.tsx';
 import { ProblemsPage } from './pages/ProblemsPage.tsx';
 import { ProfilePage } from './pages/ProfileAndAuthPages.tsx';
@@ -50,6 +51,7 @@ function ToastContainer() {
 function JudgeShell() {
   const { publicProfile, isStaff, catalogVersion } = useApp();
   const [route, setRoute] = useState<NavRoute>('home');
+  const [returnRoute, setReturnRoute] = useState<NavRoute>('problems');
   const [problems, setProblems] = useState<Problem[]>([]);
   const [contests, setContests] = useState<Contest[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
@@ -84,8 +86,11 @@ function JudgeShell() {
   );
 
   const navigate = (next: NavRoute) => {
+    if (next === 'auth' && route !== 'auth') {
+      setReturnRoute(route);
+    }
     setRoute(next);
-    if (next !== 'problem-detail') {
+    if (next !== 'problem-detail' && next !== 'auth') {
       setWorkspaceContest(null);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -101,6 +106,12 @@ function JudgeShell() {
   const openContest = (contest: Contest) => {
     setActiveContest(contest);
     setRoute('contest-detail');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const requireLogin = () => {
+    setReturnRoute(route);
+    setRoute('auth');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -120,6 +131,22 @@ function JudgeShell() {
           />
         )}
 
+        {route === 'auth' && (
+          <LoginPage
+            onSuccess={(loggedInAsAdmin) => {
+              if (loggedInAsAdmin) {
+                navigate('admin');
+              } else if (returnRoute === 'problem-detail' && activeProblem) {
+                setRoute('problem-detail');
+              } else if (returnRoute === 'contest-detail' && activeContest) {
+                setRoute('contest-detail');
+              } else {
+                navigate('contests');
+              }
+            }}
+          />
+        )}
+
         {route === 'problems' && (
           <ProblemsPage
             problems={problems}
@@ -133,6 +160,7 @@ function JudgeShell() {
           <ProblemWorkspacePage
             problem={activeProblem}
             contestContext={workspaceContest}
+            onRequireLogin={requireLogin}
             onBack={() => {
               if (workspaceContest) {
                 setActiveContest(workspaceContest);
@@ -156,6 +184,7 @@ function JudgeShell() {
           <ContestDetailPage
             contest={activeContest}
             allProblems={problems}
+            onRequireLogin={requireLogin}
             onBack={() => navigate('contests')}
             onOpenContestProblem={(p, c) => openProblem(p, c)}
           />
@@ -165,9 +194,14 @@ function JudgeShell() {
 
         {route === 'leaderboard' && <LeaderboardPage />}
 
-        {route === 'profile' && <ProfilePage />}
+        {route === 'profile' && <ProfilePage onRequireLogin={requireLogin} />}
 
-        {route === 'admin' && <AdminPage onDataChanged={() => void fetchCatalog()} />}
+        {route === 'admin' && (
+          <AdminPage
+            onRequireLogin={requireLogin}
+            onDataChanged={() => void fetchCatalog()}
+          />
+        )}
       </main>
 
       <Footer onNavigate={navigate} />

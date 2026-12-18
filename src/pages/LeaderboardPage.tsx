@@ -1,33 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Award, RefreshCw } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { listLeaderboard } from '../lib/firestoreService.ts';
-import type { PublicProfile } from '../types/judge.ts';
+import { fetchServerLeaderboard, type LeaderboardEntry } from '../lib/sessionAuth.ts';
 
 export function LeaderboardPage() {
-  const { publicProfile } = useApp();
-  const [rows, setRows] = useState<PublicProfile[]>([]);
+  const { currentUser } = useApp();
+  const [rows, setRows] = useState<LeaderboardEntry[]>([]);
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
     setLoading(true);
     try {
-      const data = await listLeaderboard();
-      const map = new Map<string, PublicProfile>();
-      for (const row of data) {
-        map.set(row.uid, row);
-      }
-      if (publicProfile.totalSubmissions > 0 && !map.has(publicProfile.uid)) {
-        map.set(publicProfile.uid, publicProfile);
-      }
-      const merged = Array.from(map.values()).sort((a, b) => {
-        if (b.solvedCount !== a.solvedCount) return b.solvedCount - a.solvedCount;
-        if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
-        const rateA = a.totalSubmissions ? a.acSubmissions / a.totalSubmissions : 0;
-        const rateB = b.totalSubmissions ? b.acSubmissions / b.totalSubmissions : 0;
-        return rateB - rateA;
-      });
-      setRows(merged);
+      const data = await fetchServerLeaderboard();
+      setRows(data);
     } catch (err) {
       console.error('Failed to load leaderboard:', err);
     } finally {
@@ -37,17 +22,17 @@ export function LeaderboardPage() {
 
   useEffect(() => {
     void load();
-  }, [publicProfile]);
+  }, []);
 
   return (
     <div className="max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-display font-bold text-2xl sm:text-3xl text-[#0A1F44] dark:text-white">
-            Bảng xếp hạng TechTonic
+            Bảng xếp hạng CLB TechTonic
           </h1>
           <p className="text-sm text-[#4A608A] dark:text-[#93ACD6] mt-1">
-            Xếp hạng theo tổng số bài đã giải (AC), tổng điểm tích lũy và tỷ lệ chính xác.
+            Xếp hạng toàn bộ 20 thành viên theo tổng điểm cao nhất, số bài đạt AC và tỷ lệ chính xác.
           </p>
         </div>
 
@@ -68,7 +53,7 @@ export function LeaderboardPage() {
           <div className="p-12 text-center space-y-2">
             <Award className="w-8 h-8 mx-auto text-[#4A608A]/50" />
             <p className="text-sm text-[#4A608A] dark:text-[#93ACD6]">
-              Chưa có thành viên nào trên bảng xếp hạng. Hãy chọn bài tập và nộp bài đầu tiên!
+              Chưa có dữ liệu bảng xếp hạng.
             </p>
           </div>
         ) : (
@@ -78,7 +63,7 @@ export function LeaderboardPage() {
                 <tr className="border-b border-[#D5E2F8] dark:border-[#1F356B] bg-[#F4F8FF] dark:bg-[#132550]/60 text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6]">
                   <th className="py-3 px-4 text-left w-16">Hạng</th>
                   <th className="py-3 px-4 text-left">Thành viên</th>
-                  <th className="py-3 px-4 text-left hidden sm:table-cell">Vai trò</th>
+                  <th className="py-3 px-4 text-left hidden sm:table-cell">Lớp</th>
                   <th className="py-3 px-4 text-right">Đã giải</th>
                   <th className="py-3 px-4 text-right">Tổng điểm</th>
                   <th className="py-3 px-4 text-right hidden md:table-cell">Lần nộp</th>
@@ -91,17 +76,16 @@ export function LeaderboardPage() {
                     u.totalSubmissions > 0
                       ? Math.round((u.acSubmissions / u.totalSubmissions) * 1000) / 10
                       : 0;
-                  const roleLabel =
-                    u.role === 'admin'
-                      ? 'Quản trị viên'
-                      : u.role === 'teacher'
-                        ? 'Giáo viên'
-                        : 'Thành viên';
+                  const isMe = currentUser?.uid === u.uid;
 
                   return (
                     <tr
                       key={u.uid}
-                      className="hover:bg-[#F4F8FF] dark:hover:bg-[#132550] transition-colors"
+                      className={`transition-colors ${
+                        isMe
+                          ? 'bg-[#0033DD]/6 dark:bg-[#00BFFF]/10'
+                          : 'hover:bg-[#F4F8FF] dark:hover:bg-[#132550]'
+                      }`}
                     >
                       <td className="py-3.5 px-4 font-mono font-bold">
                         <span
@@ -120,14 +104,14 @@ export function LeaderboardPage() {
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="font-semibold text-[#0A1F44] dark:text-white">
-                          {u.displayName}
+                          {u.displayName} {isMe ? '(Bạn)' : ''}
                         </div>
                         <div className="font-mono text-xs text-[#4A608A] dark:text-[#93ACD6]">
                           @{u.handle}
                         </div>
                       </td>
-                      <td className="py-3.5 px-4 hidden sm:table-cell text-xs text-[#4A608A] dark:text-[#93ACD6]">
-                        {roleLabel}
+                      <td className="py-3.5 px-4 hidden sm:table-cell font-mono text-xs text-[#4A608A] dark:text-[#93ACD6]">
+                        {u.className}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono font-bold text-[#16A34A] dark:text-[#4ADE80]">
                         {u.solvedCount}

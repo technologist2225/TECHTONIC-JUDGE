@@ -2,10 +2,26 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { WebSocket, WebSocketServer } from 'ws';
-import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
+import {
+  buildAdminOverview,
+  buildLeaderboard,
+  buildMemberStats,
+  changeOwnPassword,
+  claimInitialAdminPassword,
+  createSessionToken,
+  findAccountByUid,
+  getAuthStatus,
+  getServerSubmissionById,
+  joinServerContest,
+  listServerContestParticipants,
+  listServerSubmissions,
+  recordServerSubmission,
+  setMemberPasswordByAdmin,
+  verifyAccountCredentials,
+  verifySessionToken,
+  type SessionPayload,
+} from './server/authAndStore.ts';
 import { judgeQueue, rateLimiter } from './server/judgeQueue.ts';
 import { runPythonInSandbox } from './server/sandbox/pythonRunner.ts';
 import {
@@ -16,116 +32,43 @@ import {
 import type { JudgeProgressEvent, ScoringMode, TestCase } from './src/types/judge.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
-const BOOTSTRAPPED_ADMIN_EMAIL = 'anhhoang.04072007@gmail.com';
 
-const typedFirebaseConfig = firebaseConfig as {
-  projectId: string;
-  firestoreDatabaseId?: string;
-};
-const envProjectId = (
-  process.env.FIREBASE_PROJECT_ID ||
-  process.env.VITE_FIREBASE_PROJECT_ID ||
-  ''
-).trim();
-const envDatabaseId = (
-  process.env.FIREBASE_DATABASE_ID ||
-  process.env.VITE_FIREBASE_DATABASE_ID ||
-  ''
-).trim();
-const FIREBASE_PROJECT_ID = envProjectId || typedFirebaseConfig.projectId;
-const FIREBASE_DATABASE_ID =
-  envDatabaseId ||
-  (envProjectId ? '(default)' : typedFirebaseConfig.firestoreDatabaseId || '(default)');
-
-// Initialize Firebase Admin solely for cryptographic ID token verification (zero IAM needed)
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp({ projectId: FIREBASE_PROJECT_ID });
-const adminAuth = getAuth(adminApp);
-
-interface AuthedRequest extends Request {
-  user?: DecodedIdToken;
-  rawToken?: string;
+interface SessionRequest extends Request {
+  session?: SessionPayload;
 }
 
-async function verifyTokenOptional(req: AuthedRequest, _res: Response, next: NextFunction) {
+function extractBearer(req: Request): string {
   const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
-    if (token) {
-      try {
-        req.user = await adminAuth.verifyIdToken(token);
-        req.rawToken = token;
-      } catch {
-        // Ignore invalid token on optional routes
-      }
-    }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return '';
+  return authHeader.slice('Bearer '.length).trim();
+}
+
+function attachSessionOptional(req: SessionRequest, _res: Response, next: NextFunction) {
+  const token = extractBearer(req);
+  if (token) {
+    const payload = verifySessionToken(token);
+    if (payload) req.session = payload;
   }
   next();
 }
 
-async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Vui lòng đăng nhập để thực hiện thao tác này.' });
+function requireSession(req: SessionRequest, res: Response, next: NextFunction) {
+  const token = extractBearer(req);
+  const payload = verifySessionToken(token);
+  if (!payload) {
+    res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản CLB TechTonic để thực hiện thao tác này.' });
     return;
   }
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Token xác thực không hợp lệ.' });
-    return;
-  }
-  try {
-    req.user = await adminAuth.verifyIdToken(token);
-    req.rawToken = token;
-    next();
-  } catch {
-    res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn hoặc không hợp lệ.' });
-  }
+  req.session = payload;
+  next();
 }
 
-/**
- * Verifies Teacher/Admin role using either the verified bootstrapped admin email
- * or Firestore REST API with the caller's own Firebase ID token (respects firestore.rules, zero IAM needed).
- */
-async function requireStaff(req: AuthedRequest, res: Response, next: NextFunction) {
-  const user = req.user;
-  const rawToken = req.rawToken;
-  if (!user || !rawToken) {
-    res.status(401).json({ error: 'Yêu cầu đăng nhập.' });
+function requireAdmin(req: SessionRequest, res: Response, next: NextFunction) {
+  if (!req.session || (req.session.role !== 'admin' && req.session.role !== 'teacher')) {
+    res.status(403).json({ error: 'Chỉ tài khoản Quản trị viên (ADMIN) mới có quyền truy cập mục này.' });
     return;
   }
-
-  if (user.email_verified && user.email === BOOTSTRAPPED_ADMIN_EMAIL) {
-    next();
-    return;
-  }
-
-  try {
-    const dbId = encodeURIComponent(FIREBASE_DATABASE_ID);
-    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      FIREBASE_PROJECT_ID,
-    )}/databases/${dbId}/documents/users/${encodeURIComponent(user.uid)}`;
-
-    const docRes = await fetch(docUrl, {
-      headers: { Authorization: `Bearer ${rawToken}` },
-    });
-    if (!docRes.ok) {
-      res.status(403).json({ error: 'Bạn không có quyền Giáo viên hoặc Quản trị viên.' });
-      return;
-    }
-    const payload = (await docRes.json()) as {
-      fields?: { role?: { stringValue?: string } };
-    };
-    const role = payload.fields?.role?.stringValue;
-    if (role === 'admin' || role === 'teacher') {
-      next();
-      return;
-    }
-    res.status(403).json({ error: 'Chỉ Giáo viên hoặc Quản trị viên mới có quyền quản lý test case.' });
-  } catch {
-    res.status(403).json({ error: 'Không thể xác minh quyền quản trị.' });
-  }
+  next();
 }
 
 async function startServer() {
@@ -173,15 +116,118 @@ async function startServer() {
     }
   });
 
-  // Health probe for Docker / Cloud Run
+  // Health probe
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
-  // Custom Input Python execution (rate-limited, sandboxed)
-  app.post('/api/run', verifyTokenOptional, async (req: AuthedRequest, res) => {
-    const key = `run:${req.user?.uid || req.ip || 'anon'}`;
-    const limit = rateLimiter.check(key, 15, 60_000);
+  // === Preset Club Roster & Admin Authentication ===
+  app.get('/api/auth/status', async (_req, res) => {
+    try {
+      const status = await getAuthStatus();
+      res.json(status);
+    } catch {
+      res.status(500).json({ error: 'Không thể tải danh sách tài khoản CLB.' });
+    }
+  });
+
+  app.post('/api/auth/setup-admin', async (req, res) => {
+    const limit = rateLimiter.check(`setup-admin:${req.ip || 'anon'}`, 10, 5 * 60_000);
+    if (!limit.allowed) {
+      res.status(429).json({ error: `Thử quá nhiều lần. Vui lòng đợi ${limit.retryAfterSec} giây.` });
+      return;
+    }
+
+    const { password } = req.body as { password?: unknown };
+    if (typeof password !== 'string') {
+      res.status(400).json({ error: 'Mật khẩu không hợp lệ.' });
+      return;
+    }
+
+    const result = await claimInitialAdminPassword(password);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
+    const adminAcc = await findAccountByUid('admin');
+    if (!adminAcc) {
+      res.status(500).json({ error: 'Không tìm thấy tài khoản Admin.' });
+      return;
+    }
+    const token = createSessionToken(adminAcc);
+    const stats = await buildMemberStats(adminAcc.uid);
+    res.json({ token, user: adminAcc, stats });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const limit = rateLimiter.check(`login:${req.ip || 'anon'}`, 25, 5 * 60_000);
+    if (!limit.allowed) {
+      res.status(429).json({
+        error: `Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi ${limit.retryAfterSec} giây.`,
+      });
+      return;
+    }
+
+    const { username, password } = req.body as { username?: unknown; password?: unknown };
+    if (typeof username !== 'string' || typeof password !== 'string') {
+      res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên tài khoản và mật khẩu.' });
+      return;
+    }
+
+    const verified = await verifyAccountCredentials(username, password);
+    if (!verified.ok) {
+      res.status(401).json({ error: verified.error });
+      return;
+    }
+
+    const token = createSessionToken(verified.account);
+    const stats = await buildMemberStats(verified.account.uid);
+    res.json({ token, user: verified.account, stats });
+  });
+
+  app.get('/api/auth/me', requireSession, async (req: SessionRequest, res) => {
+    const session = req.session!;
+    const account = await findAccountByUid(session.uid);
+    if (!account) {
+      res.status(401).json({ error: 'Tài khoản không tồn tại.' });
+      return;
+    }
+    const stats = await buildMemberStats(account.uid);
+    res.json({ user: account, stats });
+  });
+
+  app.post('/api/auth/change-password', requireSession, async (req: SessionRequest, res) => {
+    const session = req.session!;
+    const limit = rateLimiter.check(`chpwd:${session.uid}`, 15, 5 * 60_000);
+    if (!limit.allowed) {
+      res.status(429).json({
+        error: `Bạn đã thử đổi mật khẩu quá nhiều lần. Vui lòng đợi ${limit.retryAfterSec} giây.`,
+      });
+      return;
+    }
+
+    const { currentPassword, newPassword } = req.body as {
+      currentPassword?: unknown;
+      newPassword?: unknown;
+    };
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
+      res.status(400).json({ error: 'Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới.' });
+      return;
+    }
+
+    const result = await changeOwnPassword(session.uid, currentPassword, newPassword);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // === Custom Input Python Execution (sandboxed, rate-limited) ===
+  app.post('/api/run', attachSessionOptional, async (req: SessionRequest, res) => {
+    const key = `run:${req.session?.uid || req.ip || 'anon'}`;
+    const limit = rateLimiter.check(key, 20, 60_000);
     if (!limit.allowed) {
       res.status(429).json({
         error: `Bạn đang chạy thử quá nhanh. Vui lòng thử lại sau ${limit.retryAfterSec} giây.`,
@@ -222,10 +268,10 @@ async function startServer() {
     }
   });
 
-  // Official submission judging through the async worker queue (open without mandatory login)
-  app.post('/api/judge/submit', verifyTokenOptional, async (req: AuthedRequest, res) => {
-    const actorId = req.user?.uid || req.ip || 'guest';
-    const limit = rateLimiter.check(`submit:${actorId}`, 15, 60_000);
+  // === Official Submission Judging (requires preset club account login) ===
+  app.post('/api/judge/submit', requireSession, async (req: SessionRequest, res) => {
+    const session = req.session!;
+    const limit = rateLimiter.check(`submit:${session.uid}`, 15, 60_000);
     if (!limit.allowed) {
       res.status(429).json({
         error: `Giới hạn nộp bài: tối đa 15 lần/phút. Vui lòng đợi ${limit.retryAfterSec} giây.`,
@@ -233,16 +279,27 @@ async function startServer() {
       return;
     }
 
-    const { submissionId, problemId, code, timeLimitMs, memoryLimitMb, scoringMode, maxScore } =
-      req.body as {
-        submissionId?: unknown;
-        problemId?: unknown;
-        code?: unknown;
-        timeLimitMs?: unknown;
-        memoryLimitMb?: unknown;
-        scoringMode?: unknown;
-        maxScore?: unknown;
-      };
+    const {
+      submissionId,
+      problemId,
+      problemTitle,
+      contestId,
+      code,
+      timeLimitMs,
+      memoryLimitMb,
+      scoringMode,
+      maxScore,
+    } = req.body as {
+      submissionId?: unknown;
+      problemId?: unknown;
+      problemTitle?: unknown;
+      contestId?: unknown;
+      code?: unknown;
+      timeLimitMs?: unknown;
+      memoryLimitMb?: unknown;
+      scoringMode?: unknown;
+      maxScore?: unknown;
+    };
 
     if (typeof problemId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(problemId)) {
       res.status(400).json({ error: 'Mã bài tập không hợp lệ.' });
@@ -257,6 +314,14 @@ async function startServer() {
       typeof submissionId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(submissionId)
         ? submissionId
         : `sub_${crypto.randomBytes(6).toString('hex')}`;
+    const safeTitle =
+      typeof problemTitle === 'string' && problemTitle.trim()
+        ? problemTitle.trim().slice(0, 160)
+        : problemId;
+    const safeContestId =
+      typeof contestId === 'string' && /^[a-zA-Z0-9_-]{0,128}$/.test(contestId)
+        ? contestId
+        : '';
 
     const safeTime = Math.max(200, Math.min(10000, Number(timeLimitMs) || 1000));
     const safeMem = Math.max(32, Math.min(1024, Number(memoryLimitMb) || 256));
@@ -276,7 +341,7 @@ async function startServer() {
       const result = await judgeQueue.enqueue({
         jobId,
         submissionId: safeSubId,
-        userId: actorId,
+        userId: session.uid,
         code,
         testCases,
         timeLimitMs: safeTime,
@@ -285,15 +350,114 @@ async function startServer() {
         maxScore: safeMaxScore,
       });
 
-      res.json({ jobId, submissionId: safeSubId, ...result });
+      await recordServerSubmission({
+        submissionId: safeSubId,
+        user: session,
+        problemId,
+        problemTitle: safeTitle,
+        contestId: safeContestId,
+        code,
+        verdict: result,
+      });
+
+      const stats = await buildMemberStats(session.uid);
+      res.json({ jobId, submissionId: safeSubId, ...result, stats });
     } catch (err) {
       console.error('Judge submission error:', err);
       res.status(500).json({ error: 'Lỗi máy chấm bài. Vui lòng thử lại.' });
     }
   });
 
-  // Staff-only hidden test case management endpoints
-  app.get('/api/admin/problems/:problemId/test-cases', requireAuth, requireStaff, async (req, res) => {
+  // === Submissions, Source Access Control, Leaderboard & Contests ===
+  app.get('/api/submissions', async (req, res) => {
+    try {
+      const userId = typeof req.query.userId === 'string' ? req.query.userId.trim() : undefined;
+      const problemId =
+        typeof req.query.problemId === 'string' ? req.query.problemId.trim() : undefined;
+      const contestId =
+        typeof req.query.contestId === 'string' ? req.query.contestId.trim() : undefined;
+      const limitCount = Number(req.query.limit) || 100;
+
+      const submissions = await listServerSubmissions({
+        userId: userId || undefined,
+        problemId: problemId || undefined,
+        contestId: contestId || undefined,
+        limitCount,
+        includeCode: false,
+      });
+      res.json({ submissions });
+    } catch {
+      res.status(500).json({ error: 'Không thể tải danh sách bài nộp.' });
+    }
+  });
+
+  app.get('/api/submissions/:id/source', requireSession, async (req: SessionRequest, res) => {
+    const session = req.session!;
+    const subId = req.params.id;
+    const sub = await getServerSubmissionById(subId);
+    if (!sub) {
+      res.status(404).json({ error: 'Không tìm thấy bài nộp.' });
+      return;
+    }
+    if (session.role !== 'admin' && session.role !== 'teacher' && sub.userId !== session.uid) {
+      res.status(403).json({ error: 'Chỉ chủ bài nộp hoặc Quản trị viên mới được xem mã nguồn.' });
+      return;
+    }
+    res.json({ code: sub.code });
+  });
+
+  app.get('/api/leaderboard', async (_req, res) => {
+    try {
+      const rows = await buildLeaderboard();
+      res.json({ leaderboard: rows });
+    } catch {
+      res.status(500).json({ error: 'Không thể tải bảng xếp hạng.' });
+    }
+  });
+
+  app.get('/api/contests/:contestId/participants', async (req, res) => {
+    try {
+      const participants = await listServerContestParticipants(req.params.contestId);
+      res.json({ participants });
+    } catch {
+      res.status(500).json({ error: 'Không thể tải danh sách thí sinh.' });
+    }
+  });
+
+  app.post('/api/contests/:contestId/join', requireSession, async (req: SessionRequest, res) => {
+    try {
+      const participants = await joinServerContest(req.params.contestId, req.session!);
+      res.json({ participants });
+    } catch {
+      res.status(500).json({ error: 'Không thể đăng ký tham gia kỳ thi.' });
+    }
+  });
+
+  // === Admin-Only Endpoints (Scores, Member Source Code, Password Reset, Test Cases) ===
+  app.get('/api/admin/overview', requireSession, requireAdmin, async (_req, res) => {
+    try {
+      const overview = await buildAdminOverview();
+      res.json(overview);
+    } catch {
+      res.status(500).json({ error: 'Không thể tải dữ liệu quản trị.' });
+    }
+  });
+
+  app.post('/api/admin/members/:uid/password', requireSession, requireAdmin, async (req, res) => {
+    const { password } = req.body as { password?: unknown };
+    if (typeof password !== 'string') {
+      res.status(400).json({ error: 'Mật khẩu không hợp lệ.' });
+      return;
+    }
+    const result = await setMemberPasswordByAdmin(req.params.uid, password);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/problems/:problemId/test-cases', requireSession, requireAdmin, async (req, res) => {
     try {
       const testCases = await getTestCasesForProblem(req.params.problemId);
       res.json({ testCases });
@@ -302,7 +466,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/problems/:problemId/test-cases', requireAuth, requireStaff, async (req, res) => {
+  app.put('/api/admin/problems/:problemId/test-cases', requireSession, requireAdmin, async (req, res) => {
     try {
       const { testCases } = req.body as { testCases?: TestCase[] };
       if (!Array.isArray(testCases)) {
@@ -316,19 +480,14 @@ async function startServer() {
     }
   });
 
-  app.delete(
-    '/api/admin/problems/:problemId/test-cases',
-    requireAuth,
-    requireStaff,
-    async (req, res) => {
-      try {
-        await deleteTestCasesForProblem(req.params.problemId);
-        res.json({ ok: true });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Lỗi xóa test case.' });
-      }
-    },
-  );
+  app.delete('/api/admin/problems/:problemId/test-cases', requireSession, requireAdmin, async (req, res) => {
+    try {
+      await deleteTestCasesForProblem(req.params.problemId);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Lỗi xóa test case.' });
+    }
+  });
 
   // Mount Vite middleware in development or serve built dist/ in production
   if (process.env.NODE_ENV !== 'production') {
@@ -347,11 +506,11 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`TECH TONIC Judge server running on http://0.0.0.0:${PORT}`);
+    console.log(`TechTonic Judge listening on http://localhost:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
+  console.error('Failed to start server:', err);
   process.exit(1);
 });

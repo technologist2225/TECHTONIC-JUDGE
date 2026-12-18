@@ -1,9 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
+  Code2,
+  Copy,
   Download,
   Edit3,
+  KeyRound,
+  LogIn,
   Plus,
+  RefreshCw,
   Save,
+  Search,
   Shield,
   Trash2,
   Upload,
@@ -11,34 +18,43 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { VerdictBadge } from '../components/TechTonicBrand.tsx';
-import { authFetch } from '../lib/firebase.ts';
 import {
   deleteContestDoc,
   deleteProblemDoc,
   downloadCsvFile,
-  listAllUsersAdmin,
   listContests,
   listProblems,
-  listSubmissions,
   saveContest,
   saveProblem,
-  updateUserRoleAdmin,
-} from '../lib/firestoreService.ts';
+} from '../lib/catalogService.ts';
+import {
+  apiFetch,
+  fetchAdminOverview,
+  resetMemberPasswordApi,
+  type AdminMemberOverview,
+  type AdminSubmissionRecord,
+} from '../lib/sessionAuth.ts';
 import type {
   Contest,
   ContestMode,
   Difficulty,
   Problem,
   ScoringMode,
-  Submission,
   TestCase,
-  UserPrivate,
-  UserRole,
 } from '../types/judge.ts';
 
 interface AdminPageProps {
   onDataChanged: () => void;
+  onRequireLogin: () => void;
 }
+
+const CORE_EXAM_PROBLEMS = [
+  { id: 'tt-ot-01-phan-loai-chuoi', short: 'Bài 1' },
+  { id: 'tt-ot-02-ma-tran-so-nguyen-to', short: 'Bài 2' },
+  { id: 'tt-ot-03-loc-danh-sach-chia-het', short: 'Bài 3' },
+  { id: 'tt-ot-04-kiem-tra-xau-doi-xung', short: 'Bài 4' },
+  { id: 'tt-ot-05-tach-diem-nhap-nhanh', short: 'Bài 5' },
+] as const;
 
 function slugify(str: string): string {
   return str
@@ -50,15 +66,31 @@ function slugify(str: string): string {
     .slice(0, 64);
 }
 
-export function AdminPage({ onDataChanged }: AdminPageProps) {
-  const { firebaseUser, isStaff, isAdmin, notify } = useApp();
-  const [tab, setTab] = useState<'problems' | 'contests' | 'submissions' | 'users'>('problems');
+export function AdminPage({ onDataChanged, onRequireLogin }: AdminPageProps) {
+  const { currentUser, isStaff, notify } = useApp();
+  const [tab, setTab] = useState<'members' | 'submissions' | 'problems' | 'contests'>('members');
 
+  const [members, setMembers] = useState<AdminMemberOverview[]>([]);
+  const [submissions, setSubmissions] = useState<AdminSubmissionRecord[]>([]);
   const [problems, setProblems] = useState<Problem[]>([]);
   const [contests, setContests] = useState<Contest[]>([]);
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [users, setUsers] = useState<UserPrivate[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Member table filters
+  const [memberSearch, setMemberSearch] = useState('');
+  const [classFilter, setClassFilter] = useState('ALL');
+  const [subSearch, setSubSearch] = useState('');
+
+  // Code inspector modal state
+  const [inspectMember, setInspectMember] = useState<AdminMemberOverview | null>(null);
+  const [inspectProblemFilter, setInspectProblemFilter] = useState<string>('ALL');
+  const [selectedSub, setSelectedSub] = useState<AdminSubmissionRecord | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  // Member password reset modal
+  const [resetTarget, setResetTarget] = useState<AdminMemberOverview | null>(null);
+  const [newMemberPassword, setNewMemberPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   // Problem editor state
   const [editingProblem, setEditingProblem] = useState<Problem | null>(null);
@@ -76,18 +108,17 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [p, c, s, u] = await Promise.all([
+      const [overview, p, c] = await Promise.all([
+        fetchAdminOverview(),
         listProblems(true),
         listContests(true),
-        listSubmissions({ limitCount: 150 }),
-        listAllUsersAdmin(),
       ]);
+      setMembers(overview.members);
+      setSubmissions(overview.submissions);
       setProblems(p);
       setContests(c);
-      setSubmissions(s);
-      setUsers(u);
     } catch (err) {
-      console.error('Admin load error:', err);
+      notify(err instanceof Error ? err.message : 'Không thể tải dữ liệu quản trị.', 'error');
     } finally {
       setLoading(false);
     }
@@ -99,19 +130,160 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
     }
   }, [isStaff]);
 
+  const classOptions = useMemo(() => {
+    const set = new Set(members.map((m) => m.className));
+    return Array.from(set).sort();
+  }, [members]);
+
+  const filteredMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    return members.filter((m) => {
+      if (classFilter !== 'ALL' && m.className !== classFilter) return false;
+      if (!q) return true;
+      return (
+        m.displayName.toLowerCase().includes(q) ||
+        m.username.toLowerCase().includes(q) ||
+        m.className.toLowerCase().includes(q) ||
+        String(m.stt) === q
+      );
+    });
+  }, [members, memberSearch, classFilter]);
+
+  const filteredSubmissions = useMemo(() => {
+    const q = subSearch.trim().toLowerCase();
+    if (!q) return submissions;
+    return submissions.filter(
+      (s) =>
+        s.userDisplayName.toLowerCase().includes(q) ||
+        s.userHandle.toLowerCase().includes(q) ||
+        s.problemTitle.toLowerCase().includes(q) ||
+        s.status.toLowerCase().includes(q),
+    );
+  }, [submissions, subSearch]);
+
+  const memberSubsForInspector = useMemo(() => {
+    if (!inspectMember) return [];
+    return submissions.filter((s) => {
+      if (s.userId !== inspectMember.uid) return false;
+      if (inspectProblemFilter !== 'ALL' && s.problemId !== inspectProblemFilter) return false;
+      return true;
+    });
+  }, [inspectMember, inspectProblemFilter, submissions]);
+
+  const statsSummary = useMemo(() => {
+    const activeMembers = members.filter((m) => m.totalSubmissions > 0).length;
+    const totalAc = submissions.filter((s) => s.status === 'AC').length;
+    return {
+      totalMembers: members.length,
+      activeMembers,
+      totalSubmissions: submissions.length,
+      totalAc,
+    };
+  }, [members, submissions]);
+
   if (!isStaff) {
     return (
-      <div className="max-w-[800px] mx-auto px-4 py-16 text-center space-y-3">
-        <Shield className="w-10 h-10 mx-auto text-[#DC2626]" />
+      <div className="max-w-[760px] mx-auto px-4 py-16 text-center space-y-4">
+        <Shield className="w-11 h-11 mx-auto text-[#DC2626]" />
         <h1 className="font-display font-bold text-xl text-[#0A1F44] dark:text-white">
-          Khu vực dành riêng cho Giáo viên & Quản trị viên
+          Khu vực dành riêng cho tài khoản ADMIN
         </h1>
         <p className="text-sm text-[#4A608A] dark:text-[#93ACD6]">
-          Vui lòng đăng nhập bằng tài khoản được cấp quyền Giáo viên hoặc Admin của CLB TechTonic.
+          Vui lòng đăng nhập bằng tài khoản Quản trị viên (ADMIN) để xem bảng điểm, mã nguồn của 20 thành viên và quản lý hệ thống.
         </p>
+        <button
+          type="button"
+          onClick={onRequireLogin}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0033DD] hover:bg-[#0066E6] text-white text-sm font-bold cursor-pointer"
+        >
+          <LogIn className="w-4 h-4" />
+          <span>Đăng nhập ADMIN</span>
+        </button>
       </div>
     );
   }
+
+  const openMemberCodeInspector = (member: AdminMemberOverview, problemId: string = 'ALL') => {
+    setInspectMember(member);
+    setInspectProblemFilter(problemId);
+    const matching = submissions.filter(
+      (s) => s.userId === member.uid && (problemId === 'ALL' || s.problemId === problemId),
+    );
+    setSelectedSub(matching[0] || null);
+  };
+
+  const handleCopyCode = async (codeText: string) => {
+    try {
+      await navigator.clipboard.writeText(codeText);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1600);
+    } catch {
+      notify('Không thể sao chép mã nguồn.', 'error');
+    }
+  };
+
+  const handleResetMemberPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setSavingPassword(true);
+    try {
+      await resetMemberPasswordApi(resetTarget.uid, newMemberPassword);
+      notify(`Đã cập nhật mật khẩu mới cho ${resetTarget.displayName} (${resetTarget.username}).`, 'success');
+      setResetTarget(null);
+      setNewMemberPassword('');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Không thể đổi mật khẩu.', 'error');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleExportMemberScoresCsv = () => {
+    downloadCsvFile(
+      `techtonic-bang-diem-thanh-vien-${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'STT',
+        'Họ và tên',
+        'Lớp',
+        'Tài khoản',
+        ...CORE_EXAM_PROBLEMS.map((p) => p.short),
+        'Số bài AC',
+        'Tổng điểm',
+        'Số lần nộp',
+      ],
+      filteredMembers.map((m) => [
+        m.stt,
+        m.displayName,
+        m.className,
+        m.username,
+        ...CORE_EXAM_PROBLEMS.map((p) => m.bestScoreByProblem[p.id] ?? 0),
+        m.solvedCount,
+        m.totalScore,
+        m.totalSubmissions,
+      ]),
+    );
+    notify('Đã xuất bảng điểm 20 thành viên ra file CSV.', 'success');
+  };
+
+  const handleExportSubmissionsCsv = () => {
+    downloadCsvFile(
+      `techtonic-bai-nop-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Thời gian', 'Tài khoản', 'Họ tên', 'Lớp', 'Bài tập', 'Kết quả', 'Điểm', 'Tối đa', 'Thời gian (ms)', 'Bộ nhớ (KB)'],
+      filteredSubmissions.map((s) => [
+        new Date(s.createdAtMs || Date.now()).toLocaleString('vi-VN'),
+        s.userHandle,
+        s.userDisplayName,
+        s.userClassName || '',
+        s.problemTitle,
+        s.status,
+        s.score,
+        s.maxScore,
+        s.execTimeMs,
+        s.memoryKb,
+      ]),
+    );
+    notify('Đã xuất danh sách bài nộp ra file CSV.', 'success');
+  };
 
   // === Problem CRUD + Test Case Upload ===
   const openNewProblem = () => {
@@ -133,7 +305,7 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
       starterCode: '',
       testCaseCount: 1,
       isPublished: true,
-      authorId: firebaseUser?.uid || 'admin',
+      authorId: currentUser?.uid || 'admin',
     });
     setTestCases([
       { ordinal: 1, input: '1 2\n', expectedOutput: '3\n', weight: 100, isSample: true },
@@ -146,7 +318,7 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
     setTagsInput(prob.tags.join(', '));
     setLoadingTests(true);
     try {
-      const res = await authFetch(`/api/admin/problems/${encodeURIComponent(prob.id)}/test-cases`);
+      const res = await apiFetch(`/api/admin/problems/${encodeURIComponent(prob.id)}/test-cases`);
       if (res.ok) {
         const data = (await res.json()) as { testCases?: TestCase[] };
         setTestCases(data.testCases || []);
@@ -199,7 +371,7 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
 
   const handleSaveProblem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProblem || !firebaseUser) return;
+    if (!editingProblem || !currentUser) return;
     const cleanTitle = editingProblem.title.trim();
     const cleanSlug = slugify(editingProblem.slug || cleanTitle);
     if (cleanTitle.length < 2 || cleanSlug.length < 2) {
@@ -214,8 +386,7 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
 
     setSavingProblem(true);
     try {
-      // 1. Save hidden test cases securely to backend vault
-      const tcRes = await authFetch(
+      const tcRes = await apiFetch(
         `/api/admin/problems/${encodeURIComponent(editingProblem.id)}/test-cases`,
         {
           method: 'PUT',
@@ -227,18 +398,21 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
         throw new Error(errData.error || 'Không thể lưu bộ test case lên máy chấm.');
       }
 
-      // 2. Save problem metadata & statement to Firestore
-      await saveProblem(
-        {
-          ...editingProblem,
-          title: cleanTitle,
-          slug: cleanSlug,
-          tags: parsedTags.length > 0 ? parsedTags : ['Python'],
-          testCaseCount: testCases.length,
-          authorId: isNewProblem ? firebaseUser.uid : editingProblem.authorId,
-        },
-        isNewProblem,
-      );
+      try {
+        await saveProblem(
+          {
+            ...editingProblem,
+            title: cleanTitle,
+            slug: cleanSlug,
+            tags: parsedTags.length > 0 ? parsedTags : ['Python'],
+            testCaseCount: testCases.length,
+            authorId: isNewProblem ? currentUser.uid : editingProblem.authorId,
+          },
+          isNewProblem,
+        );
+      } catch {
+        // Test cases already saved on judge server even if Firestore is offline
+      }
 
       notify(`Đã lưu bài tập "${cleanTitle}" (${testCases.length} test case).`, 'success');
       setEditingProblem(null);
@@ -253,10 +427,10 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
 
   const handleDeleteProblem = async (prob: Problem) => {
     try {
-      await authFetch(`/api/admin/problems/${encodeURIComponent(prob.id)}/test-cases`, {
+      await apiFetch(`/api/admin/problems/${encodeURIComponent(prob.id)}/test-cases`, {
         method: 'DELETE',
       });
-      await deleteProblemDoc(prob.id);
+      await deleteProblemDoc(prob.id).catch(() => {});
       notify(`Đã xóa bài tập "${prob.title}".`, 'info');
       await loadAll();
       onDataChanged();
@@ -275,22 +449,22 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
       slug: `contest-${Date.now().toString(36)}`,
       title: '',
       description: 'Kỳ thi lập trình Python của CLB TechTonic.',
-      mode: 'icpc',
+      mode: 'ioi',
       startTime: now.toISOString().slice(0, 16),
       endTime: later.toISOString().slice(0, 16),
-      problemRefs: problems.slice(0, 3).map((p, idx) => ({
+      problemRefs: problems.slice(0, 5).map((p, idx) => ({
         problemId: p.id,
         label: String.fromCharCode(65 + idx),
         maxPoints: p.maxScore,
       })),
       isPublished: true,
-      createdBy: firebaseUser?.uid || 'admin',
+      createdBy: currentUser?.uid || 'admin',
     });
   };
 
   const handleSaveContest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingContest || !firebaseUser) return;
+    if (!editingContest || !currentUser) return;
     const cleanTitle = editingContest.title.trim();
     const cleanSlug = slugify(editingContest.slug || cleanTitle);
     if (cleanTitle.length < 2 || cleanSlug.length < 2) {
@@ -307,7 +481,7 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
           slug: cleanSlug,
           startTime: new Date(editingContest.startTime).toISOString(),
           endTime: new Date(editingContest.endTime).toISOString(),
-          createdBy: isNewContest ? firebaseUser.uid : editingContest.createdBy,
+          createdBy: isNewContest ? currentUser.uid : editingContest.createdBy,
         },
         isNewContest,
       );
@@ -333,77 +507,329 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
     }
   };
 
-  const handleExportSubmissionsCsv = () => {
-    downloadCsvFile(
-      `tech-tonic-bai-nop-${new Date().toISOString().slice(0, 10)}.csv`,
-      ['Thời gian', 'Handle', 'Họ tên', 'Bài tập', 'Kết quả', 'Điểm', 'Điểm tối đa', 'Thời gian (ms)', 'Bộ nhớ (KB)'],
-      submissions.map((s) => [
-        new Date(s.createdAtMs || Date.now()).toLocaleString('vi-VN'),
-        s.userHandle,
-        s.userDisplayName,
-        s.problemTitle,
-        s.status,
-        s.score,
-        s.maxScore,
-        s.execTimeMs,
-        s.memoryKb,
-      ]),
-    );
-    notify('Đã xuất danh sách bài nộp ra file CSV.', 'success');
-  };
-
-  const handleRoleChange = async (uid: string, role: UserRole) => {
-    try {
-      await updateUserRoleAdmin(uid, role);
-      setUsers((prev) => prev.map((u) => (u.uid === uid ? { ...u, role } : u)));
-      notify('Đã cập nhật phân quyền người dùng.', 'success');
-    } catch {
-      notify('Chỉ Quản trị viên (Admin) mới có thể thay đổi vai trò.', 'error');
-    }
-  };
-
   return (
     <div className="max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h1 className="font-display font-bold text-2xl sm:text-3xl text-[#0A1F44] dark:text-white">
-            Cổng Quản Trị TechTonic Judge
+            Cổng Quản Trị ADMIN — TechTonic Judge
           </h1>
           <p className="text-sm text-[#4A608A] dark:text-[#93ACD6] mt-1">
-            Quản lý kho bài tập, bộ test case chấm tự động, kỳ thi contest, bài nộp và phân quyền CLB.
+            Theo dõi điểm chi tiết, xem trực tiếp mã nguồn Python của toàn bộ 20 thành viên CLB và quản lý đề thi.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] overflow-x-auto">
-          {(
-            [
-              ['problems', `Bài tập (${problems.length})`],
-              ['contests', `Contest (${contests.length})`],
-              ['submissions', `Bài nộp (${submissions.length})`],
-              ['users', `Thành viên (${users.length})`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                tab === id
-                  ? 'bg-[#0033DD] text-white'
-                  : 'text-[#4A608A] dark:text-[#93ACD6] hover:text-[#0A1F44] dark:hover:text-white'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] overflow-x-auto">
+            {(
+              [
+                ['members', `Điểm & Code (${members.length})`],
+                ['submissions', `Bài nộp (${submissions.length})`],
+                ['problems', `Bài tập (${problems.length})`],
+                ['contests', `Contest (${contests.length})`],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  tab === id
+                    ? 'bg-[#0033DD] text-white'
+                    : 'text-[#4A608A] dark:text-[#93ACD6] hover:text-[#0A1F44] dark:hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] text-xs font-semibold text-[#0A1F44] dark:text-white hover:border-[#0066E6] cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Làm mới</span>
+          </button>
         </div>
+      </div>
+
+      {/* Overview Stats Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {[
+          { label: 'Tổng thành viên CLB', value: statsSummary.totalMembers, color: 'text-[#0A1F44] dark:text-white' },
+          { label: 'Thành viên đã nộp bài', value: `${statsSummary.activeMembers}/${statsSummary.totalMembers}`, color: 'text-[#0033DD] dark:text-[#00BFFF]' },
+          { label: 'Tổng lượt nộp bài', value: statsSummary.totalSubmissions, color: 'text-[#0066E6] dark:text-[#00BFFF]' },
+          { label: 'Tổng lượt đạt AC', value: statsSummary.totalAc, color: 'text-[#16A34A] dark:text-[#4ADE80]' },
+        ].map((item) => (
+          <div
+            key={item.label}
+            className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl p-4"
+          >
+            <div className="text-xs text-[#4A608A] dark:text-[#93ACD6]">{item.label}</div>
+            <div className={`font-display font-extrabold text-2xl mt-1 font-mono tabular-nums ${item.color}`}>
+              {item.value}
+            </div>
+          </div>
+        ))}
       </div>
 
       {loading ? (
         <div className="p-10 text-center text-sm text-[#4A608A]">Đang tải dữ liệu quản trị...</div>
       ) : (
         <>
-          {/* TAB 1: PROBLEMS */}
+          {/* TAB 1: MEMBERS SCORES & CODE MATRIX */}
+          {tab === 'members' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#4A608A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={memberSearch}
+                      onChange={(e) => setMemberSearch(e.target.value)}
+                      placeholder="Tìm tên, mã tt01, lớp..."
+                      className="pl-8 pr-3 py-2 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] text-xs w-56 focus:outline-none focus:border-[#0066E6]"
+                    />
+                  </div>
+                  <select
+                    value={classFilter}
+                    onChange={(e) => setClassFilter(e.target.value)}
+                    aria-label="Lọc theo lớp"
+                    className="px-3 py-2 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] text-xs font-semibold"
+                  >
+                    <option value="ALL">Tất cả lớp ({members.length})</option>
+                    {classOptions.map((cls) => (
+                      <option key={cls} value={cls}>
+                        Lớp {cls}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportMemberScoresCsv}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0033DD] hover:bg-[#0066E6] text-white text-xs font-bold cursor-pointer w-fit"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Xuất bảng điểm CSV</span>
+                </button>
+              </div>
+
+              <div className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-[#D5E2F8] dark:border-[#1F356B] bg-[#F4F8FF] dark:bg-[#132550]/60 text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6]">
+                        <th className="py-3 px-3 text-center w-12">STT</th>
+                        <th className="py-3 px-3 text-left">Họ và tên</th>
+                        <th className="py-3 px-3 text-left">Lớp</th>
+                        <th className="py-3 px-3 text-left">Tài khoản</th>
+                        {CORE_EXAM_PROBLEMS.map((p) => (
+                          <th key={p.id} className="py-3 px-2 text-center whitespace-nowrap">
+                            {p.short}
+                          </th>
+                        ))}
+                        <th className="py-3 px-3 text-right">AC</th>
+                        <th className="py-3 px-3 text-right">Tổng điểm</th>
+                        <th className="py-3 px-3 text-right">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#D5E2F8] dark:divide-[#1F356B] tabular-nums">
+                      {filteredMembers.map((m) => (
+                        <tr key={m.uid} className="hover:bg-[#F4F8FF]/70 dark:hover:bg-[#132550]/50">
+                          <td className="py-3 px-3 text-center font-mono text-xs text-[#4A608A] dark:text-[#93ACD6]">
+                            {m.stt}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-semibold text-[#0A1F44] dark:text-white whitespace-nowrap">
+                              {m.displayName}
+                            </div>
+                            <div className="text-[11px] font-mono text-[#4A608A] dark:text-[#93ACD6]">
+                              {m.totalSubmissions > 0
+                                ? `${m.totalSubmissions} lần nộp`
+                                : 'Chưa nộp bài'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 font-mono text-xs text-[#4A608A] dark:text-[#93ACD6] whitespace-nowrap">
+                            {m.className}
+                          </td>
+                          <td className="py-3 px-3 font-mono text-xs font-bold text-[#0033DD] dark:text-[#00BFFF]">
+                            {m.username}
+                          </td>
+                          {CORE_EXAM_PROBLEMS.map((p) => {
+                            const score = m.bestScoreByProblem[p.id];
+                            const status = m.statusByProblem[p.id];
+                            const hasAttempt = score !== undefined;
+                            return (
+                              <td key={p.id} className="py-3 px-2 text-center font-mono text-xs">
+                                {hasAttempt ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openMemberCodeInspector(m, p.id)}
+                                    title={`Xem code ${p.short} của ${m.displayName}`}
+                                    className={`px-2 py-1 rounded-lg font-bold cursor-pointer transition-colors ${
+                                      status === 'AC'
+                                        ? 'bg-[#16A34A]/12 text-[#16A34A] dark:text-[#4ADE80] hover:bg-[#16A34A]/20'
+                                        : score > 0
+                                          ? 'bg-[#D97706]/12 text-[#D97706] dark:text-[#FBBF24] hover:bg-[#D97706]/20'
+                                          : 'bg-[#DC2626]/12 text-[#DC2626] dark:text-[#F87171] hover:bg-[#DC2626]/20'
+                                    }`}
+                                  >
+                                    {score}
+                                  </button>
+                                ) : (
+                                  <span className="text-[#4A608A]/40">—</span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className="py-3 px-3 text-right font-mono text-xs font-bold text-[#16A34A] dark:text-[#4ADE80]">
+                            {m.solvedCount}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-sm font-extrabold text-[#0033DD] dark:text-[#00BFFF]">
+                            {m.totalScore}
+                          </td>
+                          <td className="py-3 px-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openMemberCodeInspector(m, 'ALL')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[#0033DD]/10 text-[#0033DD] dark:bg-[#00BFFF]/15 dark:text-[#00BFFF] hover:bg-[#0033DD] hover:text-white transition-colors cursor-pointer mr-1.5"
+                            >
+                              <Code2 className="w-3.5 h-3.5" />
+                              <span>Xem code</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetTarget(m);
+                                setNewMemberPassword('');
+                              }}
+                              title="Đổi mật khẩu thành viên"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6] hover:bg-[#F4F8FF] dark:hover:bg-[#132550] cursor-pointer"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>Đổi MK</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: ALL SUBMISSIONS WITH DIRECT CODE VIEW */}
+          {tab === 'submissions' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#4A608A] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={subSearch}
+                    onChange={(e) => setSubSearch(e.target.value)}
+                    placeholder="Lọc theo thành viên, bài tập, trạng thái..."
+                    className="pl-8 pr-3 py-2 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] text-xs w-64 focus:outline-none focus:border-[#0066E6]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportSubmissionsCsv}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0033DD] hover:bg-[#0066E6] text-white text-xs font-bold cursor-pointer w-fit"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Xuất bài nộp CSV</span>
+                </button>
+              </div>
+
+              <div className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl overflow-hidden">
+                {filteredSubmissions.length === 0 ? (
+                  <div className="p-10 text-center text-sm text-[#4A608A] dark:text-[#93ACD6]">
+                    Chưa có bài nộp nào trong hệ thống.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-[#D5E2F8] dark:border-[#1F356B] bg-[#F4F8FF] dark:bg-[#132550]/60 text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6]">
+                          <th className="py-3 px-4 text-left">Thời gian</th>
+                          <th className="py-3 px-4 text-left">Thành viên</th>
+                          <th className="py-3 px-4 text-left">Bài tập</th>
+                          <th className="py-3 px-4 text-left">Kết quả</th>
+                          <th className="py-3 px-4 text-right">Điểm</th>
+                          <th className="py-3 px-4 text-right">Mã nguồn</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#D5E2F8] dark:divide-[#1F356B]">
+                        {filteredSubmissions.map((s) => (
+                          <tr
+                            key={s.id}
+                            className="hover:bg-[#F4F8FF] dark:hover:bg-[#132550] transition-colors"
+                          >
+                            <td className="py-3 px-4 font-mono text-xs text-[#4A608A] dark:text-[#93ACD6] tabular-nums whitespace-nowrap">
+                              {new Date(s.createdAtMs || Date.now()).toLocaleString('vi-VN')}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-semibold text-xs text-[#0A1F44] dark:text-white">
+                                {s.userDisplayName}
+                              </div>
+                              <div className="font-mono text-[11px] text-[#4A608A] dark:text-[#93ACD6]">
+                                {s.userHandle} {s.userClassName ? `· ${s.userClassName}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 font-medium text-xs">{s.problemTitle}</td>
+                            <td className="py-3 px-4">
+                              <VerdictBadge status={s.status} />
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono text-xs font-bold tabular-nums">
+                              {s.score}/{s.maxScore}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const matchMember =
+                                    members.find((m) => m.uid === s.userId) || {
+                                      stt: 0,
+                                      uid: s.userId,
+                                      username: s.userHandle,
+                                      displayName: s.userDisplayName,
+                                      className: s.userClassName || '',
+                                      solvedCount: 0,
+                                      totalScore: 0,
+                                      totalSubmissions: 1,
+                                      acSubmissions: s.status === 'AC' ? 1 : 0,
+                                      lastSubmissionAtMs: s.createdAtMs || null,
+                                      bestScoreByProblem: {},
+                                      statusByProblem: {},
+                                    };
+                                  setInspectMember(matchMember);
+                                  setInspectProblemFilter('ALL');
+                                  setSelectedSub(s);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-[#0033DD] dark:text-[#00BFFF] hover:bg-[#0033DD]/10 cursor-pointer"
+                              >
+                                <Code2 className="w-3.5 h-3.5" />
+                                <span>Xem code</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: PROBLEMS */}
           {tab === 'problems' && (
             <div className="space-y-4">
               <div className="flex justify-end">
@@ -483,7 +909,7 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
             </div>
           )}
 
-          {/* TAB 2: CONTESTS */}
+          {/* TAB 4: CONTESTS */}
           {tab === 'contests' && (
             <div className="space-y-4">
               <div className="flex justify-end">
@@ -557,104 +983,242 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
               </div>
             </div>
           )}
+        </>
+      )}
 
-          {/* TAB 3: SUBMISSIONS */}
-          {tab === 'submissions' && (
-            <div className="space-y-4">
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleExportSubmissionsCsv}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0033DD] hover:bg-[#0066E6] text-white text-xs font-bold cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Xuất điểm CSV / Excel</span>
-                </button>
-              </div>
-              <div className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-[#D5E2F8] dark:border-[#1F356B] bg-[#F4F8FF] dark:bg-[#132550]/60 text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6]">
-                        <th className="py-3 px-4 text-left">Thời gian</th>
-                        <th className="py-3 px-4 text-left">Thành viên</th>
-                        <th className="py-3 px-4 text-left">Bài tập</th>
-                        <th className="py-3 px-4 text-left">Trạng thái</th>
-                        <th className="py-3 px-4 text-right">Điểm</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#D5E2F8] dark:divide-[#1F356B]">
-                      {submissions.map((s) => (
-                        <tr key={s.id}>
-                          <td className="py-3 px-4 font-mono text-xs text-[#4A608A] dark:text-[#93ACD6] tabular-nums">
-                            {new Date(s.createdAtMs || Date.now()).toLocaleString('vi-VN')}
-                          </td>
-                          <td className="py-3 px-4 font-mono text-xs">
-                            @{s.userHandle} ({s.userDisplayName})
-                          </td>
-                          <td className="py-3 px-4 font-medium">{s.problemTitle}</td>
-                          <td className="py-3 px-4">
-                            <VerdictBadge status={s.status} />
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs font-bold tabular-nums">
-                            {s.score}/{s.maxScore}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+      {/* ADMIN MEMBER CODE & SUBMISSIONS INSPECTOR MODAL */}
+      {inspectMember && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-[#D5E2F8] dark:border-[#1F356B] flex items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display font-bold text-lg text-[#0A1F44] dark:text-white">
+                  Bài nộp & Mã nguồn: {inspectMember.displayName}
+                </h2>
+                <div className="text-xs font-mono text-[#4A608A] dark:text-[#93ACD6]">
+                  Tài khoản: {inspectMember.username} · Lớp {inspectMember.className} · Tổng điểm:{' '}
+                  <strong className="text-[#0033DD] dark:text-[#00BFFF]">{inspectMember.totalScore}</strong>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectMember(null);
+                  setSelectedSub(null);
+                }}
+                aria-label="Đóng"
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center hover:bg-[#F4F8FF] dark:hover:bg-[#132550] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-          )}
 
-          {/* TAB 4: USERS */}
-          {tab === 'users' && (
-            <div className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-[#D5E2F8] dark:border-[#1F356B] bg-[#F4F8FF] dark:bg-[#132550]/60 text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6]">
-                      <th className="py-3 px-4 text-left">Thành viên</th>
-                      <th className="py-3 px-4 text-left">Email</th>
-                      <th className="py-3 px-4 text-left">Vai trò</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#D5E2F8] dark:divide-[#1F356B]">
-                    {users.map((u) => (
-                      <tr key={u.uid}>
-                        <td className="py-3 px-4">
-                          <div className="font-semibold text-[#0A1F44] dark:text-white">
-                            {u.displayName}
-                          </div>
-                          <div className="font-mono text-xs text-[#4A608A] dark:text-[#93ACD6]">
-                            @{u.handle}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs">{u.email}</td>
-                        <td className="py-3 px-4">
-                          {isAdmin ? (
-                            <select
-                              value={u.role}
-                              onChange={(e) => void handleRoleChange(u.uid, e.target.value as UserRole)}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#F4F8FF] dark:bg-[#07122B] border border-[#D5E2F8] dark:border-[#1F356B] text-xs font-semibold"
-                            >
-                              <option value="member">Thành viên</option>
-                              <option value="teacher">Giáo viên</option>
-                              <option value="admin">Quản trị viên</option>
-                            </select>
-                          ) : (
-                            <span className="text-xs font-semibold capitalize">{u.role}</span>
-                          )}
-                        </td>
-                      </tr>
+            <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-hidden">
+              {/* Left: Member's submissions list */}
+              <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-[#D5E2F8] dark:border-[#1F356B] flex flex-col max-h-[32vh] lg:max-h-none overflow-hidden">
+                <div className="p-3 border-b border-[#D5E2F8] dark:border-[#1F356B] bg-[#F4F8FF] dark:bg-[#132550]/60">
+                  <select
+                    value={inspectProblemFilter}
+                    onChange={(e) => {
+                      const nextPid = e.target.value;
+                      setInspectProblemFilter(nextPid);
+                      const matching = submissions.filter(
+                        (s) =>
+                          s.userId === inspectMember.uid &&
+                          (nextPid === 'ALL' || s.problemId === nextPid),
+                      );
+                      setSelectedSub(matching[0] || null);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] text-xs font-semibold"
+                  >
+                    <option value="ALL">Tất cả bài tập</option>
+                    {problems.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title}
+                      </option>
                     ))}
-                  </tbody>
-                </table>
+                  </select>
+                </div>
+
+                <div className="overflow-y-auto divide-y divide-[#D5E2F8] dark:divide-[#1F356B] flex-1">
+                  {memberSubsForInspector.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[#4A608A] dark:text-[#93ACD6]">
+                      Thành viên này chưa nộp bài nào khớp bộ lọc.
+                    </div>
+                  ) : (
+                    memberSubsForInspector.map((sub) => {
+                      const active = selectedSub?.id === sub.id;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => setSelectedSub(sub)}
+                          className={`w-full p-3 text-left transition-colors cursor-pointer space-y-1 ${
+                            active
+                              ? 'bg-[#0033DD]/10 dark:bg-[#00BFFF]/15'
+                              : 'hover:bg-[#F4F8FF] dark:hover:bg-[#132550]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <VerdictBadge status={sub.status} />
+                            <span className="font-mono text-xs font-bold tabular-nums">
+                              {sub.score}/{sub.maxScore}đ
+                            </span>
+                          </div>
+                          <div className="text-xs font-semibold text-[#0A1F44] dark:text-white truncate">
+                            {sub.problemTitle}
+                          </div>
+                          <div className="text-[11px] font-mono text-[#4A608A] dark:text-[#93ACD6] tabular-nums">
+                            {new Date(sub.createdAtMs || Date.now()).toLocaleString('vi-VN')} ·{' '}
+                            {sub.execTimeMs}ms
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Right: Full Python Source Code & Test Case Breakdown */}
+              <div className="lg:col-span-8 p-5 overflow-y-auto space-y-4">
+                {selectedSub ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="font-display font-bold text-base text-[#0A1F44] dark:text-white">
+                          {selectedSub.problemTitle}
+                        </h3>
+                        <div className="text-xs font-mono text-[#4A608A] dark:text-[#93ACD6] tabular-nums">
+                          {new Date(selectedSub.createdAtMs || Date.now()).toLocaleString('vi-VN')} ·{' '}
+                          {selectedSub.passedTests}/{selectedSub.totalTests} test ·{' '}
+                          {selectedSub.execTimeMs}ms · {(selectedSub.memoryKb / 1024).toFixed(1)}MB
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <VerdictBadge status={selectedSub.status} showFullName />
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCode(selectedSub.code)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F4F8FF] dark:bg-[#132550] border border-[#D5E2F8] dark:border-[#1F356B] text-xs font-semibold cursor-pointer"
+                        >
+                          {copiedCode ? (
+                            <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedCode ? 'Đã chép' : 'Chép code'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <pre className="p-4 rounded-xl bg-[#081533] text-[#E8F0FF] font-mono text-xs overflow-x-auto max-h-[340px] whitespace-pre leading-relaxed">
+                      {selectedSub.code}
+                    </pre>
+
+                    {selectedSub.errorMessage && (
+                      <pre className="p-3 rounded-xl font-mono text-xs bg-[#DC2626]/10 text-[#DC2626] dark:text-[#F87171] overflow-x-auto whitespace-pre-wrap">
+                        {selectedSub.errorMessage}
+                      </pre>
+                    )}
+
+                    {selectedSub.testResults.length > 0 && (
+                      <div className="overflow-x-auto border border-[#D5E2F8] dark:border-[#1F356B] rounded-xl">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="border-b border-[#D5E2F8] dark:border-[#1F356B] bg-[#F4F8FF] dark:bg-[#132550]/60 text-[#4A608A] dark:text-[#93ACD6]">
+                              <th className="py-2 px-3 text-left">Test</th>
+                              <th className="py-2 px-3 text-left">Kết quả</th>
+                              <th className="py-2 px-3 text-right">Thời gian</th>
+                              <th className="py-2 px-3 text-right">Điểm</th>
+                              <th className="py-2 px-3 text-left">Ghi chú</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#D5E2F8] dark:divide-[#1F356B] font-mono tabular-nums">
+                            {selectedSub.testResults.map((tr) => (
+                              <tr key={tr.ordinal}>
+                                <td className="py-2 px-3 font-semibold">#{tr.ordinal}</td>
+                                <td className="py-2 px-3">
+                                  <VerdictBadge status={tr.status} />
+                                </td>
+                                <td className="py-2 px-3 text-right">{tr.execTimeMs}ms</td>
+                                <td className="py-2 px-3 text-right">
+                                  {tr.pointsEarned}/{tr.maxPoints}
+                                </td>
+                                <td className="py-2 px-3 font-sans text-[#4A608A] dark:text-[#93ACD6]">
+                                  {tr.message || '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="h-full min-h-[260px] flex items-center justify-center text-sm text-[#4A608A] dark:text-[#93ACD6]">
+                    Chọn một lượt nộp bên trái để xem chi tiết mã nguồn Python và kết quả từng test case.
+                  </div>
+                )}
               </div>
             </div>
-          )}
-        </>
+          </div>
+        </div>
+      )}
+
+      {/* RESET MEMBER PASSWORD MODAL */}
+      {resetTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleResetMemberPassword}
+            className="bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display font-bold text-base text-[#0A1F44] dark:text-white">
+                Đổi mật khẩu thành viên
+              </h2>
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center hover:bg-[#F4F8FF] dark:hover:bg-[#132550] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs text-[#4A608A] dark:text-[#93ACD6]">
+              Thành viên: <strong className="text-[#0A1F44] dark:text-white">{resetTarget.displayName}</strong>{' '}
+              (<span className="font-mono">{resetTarget.username} · {resetTarget.className}</span>)
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Mật khẩu mới (tối thiểu 4 ký tự)</label>
+              <input
+                type="text"
+                required
+                minLength={4}
+                maxLength={128}
+                value={newMemberPassword}
+                onChange={(e) => setNewMemberPassword(e.target.value)}
+                placeholder="Nhập mật khẩu mới cho thành viên..."
+                className="w-full px-3 py-2 rounded-xl bg-[#F4F8FF] dark:bg-[#07122B] border border-[#D5E2F8] dark:border-[#1F356B] text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-[#4A608A] cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingPassword}
+                className="px-4 py-2 rounded-xl bg-[#0033DD] hover:bg-[#0066E6] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                {savingPassword ? 'Đang lưu...' : 'Lưu mật khẩu mới'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* PROBLEM + TEST CASE EDITOR MODAL */}

@@ -6,22 +6,24 @@ using pure Python 3 standard library (zero pip dependencies required on Vercel).
 
 from http.server import BaseHTTPRequestHandler
 import ast
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 
-BOOTSTRAPPED_ADMIN_EMAIL = "anhhoang.04072007@gmail.com"
 MAX_BODY_BYTES = 2 * 1024 * 1024
 MAX_CODE_CHARS = 65536
 MAX_OUTPUT_CHARS = 256 * 1024
+SESSION_TTL_MS = 24 * 60 * 60 * 1000
 
 BLOCKED_MODULES = {
     "os", "subprocess", "socket", "shutil", "pathlib", "ctypes", "signal",
@@ -53,42 +55,28 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(BASE_DIR)
 SEED_VAULT_PATH = os.path.join(BASE_DIR, "_seed_testcases.json")
 TMP_VAULT_PATH = "/tmp/tt_judge_testcases.json"
+TMP_AUTH_STATE_PATH = "/tmp/tt_judge_auth_state.json"
+TMP_SUBMISSIONS_STORE_PATH = "/tmp/tt_judge_submissions_store.json"
+
+SESSION_SIGNING_KEY = (
+    os.environ.get("SESSION_SECRET", "").strip() or secrets.token_hex(32)
+).encode("utf-8")
 
 
-def _load_firebase_config() -> dict:
-    env_api_key = (
-        os.environ.get("FIREBASE_API_KEY") or os.environ.get("VITE_FIREBASE_API_KEY") or ""
-    ).strip()
-    env_project_id = (
-        os.environ.get("FIREBASE_PROJECT_ID") or os.environ.get("VITE_FIREBASE_PROJECT_ID") or ""
-    ).strip()
-    env_db_id = (
-        os.environ.get("FIREBASE_DATABASE_ID") or os.environ.get("VITE_FIREBASE_DATABASE_ID") or ""
-    ).strip()
-
-    if env_api_key and env_project_id:
-        return {
-            "apiKey": env_api_key,
-            "projectId": env_project_id,
-            "firestoreDatabaseId": env_db_id or "(default)",
-        }
-
+def _load_roster() -> list[dict]:
     for candidate in (
-        os.path.join(ROOT_DIR, "firebase-applet-config.json"),
-        os.path.join(os.getcwd(), "firebase-applet-config.json"),
+        os.path.join(ROOT_DIR, "data", "members-roster.json"),
+        os.path.join(os.getcwd(), "data", "members-roster.json"),
     ):
         if os.path.exists(candidate):
             with open(candidate, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-
-    return {
-        "apiKey": env_api_key,
-        "projectId": env_project_id,
-        "firestoreDatabaseId": env_db_id or "(default)",
-    }
+                data = json.load(fh)
+                if isinstance(data, list):
+                    return data
+    return []
 
 
-FIREBASE_CONFIG = _load_firebase_config()
+ROSTER = _load_roster()
 
 
 def _load_seed_vault() -> dict:
@@ -553,54 +541,289 @@ def judge_submission(
     }
 
 
-def verify_firebase_id_token(token: str) -> dict | None:
-    api_key = FIREBASE_CONFIG.get("apiKey", "")
-    if not api_key or not token:
-        return None
-    url = f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={urllib.parse.quote(api_key)}"
-    body = json.dumps({"idToken": token}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(raw: str) -> bytes:
+    pad = "=" * (-len(raw) % 4)
+    return base64.urlsafe_b64decode((raw + pad).encode("ascii"))
+
+
+def _hash_password(plain: str) -> str:
+    salt = secrets.token_hex(16)
+    derived = hashlib.scrypt(
+        plain.encode("utf-8"),
+        salt=salt.encode("utf-8"),
+        n=16384,
+        r=8,
+        p=1,
+        dklen=64,
+    ).hex()
+    return f"scrypt${salt}${derived}"
+
+
+def _verify_password_hash(plain: str, stored: str) -> bool:
+    parts = stored.split("$")
+    if len(parts) != 3 or parts[0] != "scrypt":
+        return False
+    _, salt, expected_hex = parts
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            users = payload.get("users") or []
-            if not users:
-                return None
-            u = users[0]
-            return {
-                "uid": u.get("localId", ""),
-                "email": u.get("email", ""),
-                "email_verified": bool(u.get("emailVerified", False)),
-            }
+        derived = hashlib.scrypt(
+            plain.encode("utf-8"),
+            salt=salt.encode("utf-8"),
+            n=16384,
+            r=8,
+            p=1,
+            dklen=64,
+        )
+        expected = bytes.fromhex(expected_hex)
+        return hmac.compare_digest(derived, expected)
+    except Exception:
+        return False
+
+
+def _read_json_file(path: str, default: dict) -> dict:
+    if not os.path.exists(path):
+        return dict(default)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+            return data if isinstance(data, dict) else dict(default)
+    except Exception:
+        return dict(default)
+
+
+def _write_json_file(path: str, payload: dict) -> None:
+    tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _find_account_by_username(username: str) -> dict | None:
+    clean = username.strip().lower()
+    for acc in ROSTER:
+        if str(acc.get("username", "")).lower() == clean:
+            return acc
+    return None
+
+
+def _find_account_by_uid(uid: str) -> dict | None:
+    for acc in ROSTER:
+        if acc.get("uid") == uid:
+            return acc
+    return None
+
+
+def _create_session_token(account: dict) -> str:
+    payload = {
+        "uid": account["uid"],
+        "username": account["username"],
+        "displayName": account["displayName"],
+        "className": account["className"],
+        "role": account["role"],
+        "exp": int(time.time() * 1000) + SESSION_TTL_MS,
+    }
+    encoded = _b64url_encode(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    sig = _b64url_encode(
+        hmac.new(SESSION_SIGNING_KEY, encoded.encode("ascii"), hashlib.sha256).digest()
+    )
+    return f"{encoded}.{sig}"
+
+
+def _verify_session_token(token: str) -> dict | None:
+    if not token or "." not in token:
+        return None
+    encoded, sig = token.split(".", 1)
+    if not encoded or not sig:
+        return None
+    expected_sig = _b64url_encode(
+        hmac.new(SESSION_SIGNING_KEY, encoded.encode("ascii"), hashlib.sha256).digest()
+    )
+    if not hmac.compare_digest(sig, expected_sig):
+        return None
+    try:
+        payload = json.loads(_b64url_decode(encoded).decode("utf-8"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("uid"), str):
+            return None
+        if int(time.time() * 1000) > int(payload.get("exp", 0)):
+            return None
+        return payload
     except Exception:
         return None
 
 
-def verify_staff_role(user: dict, raw_token: str) -> bool:
-    if user.get("email_verified") and user.get("email") == BOOTSTRAPPED_ADMIN_EMAIL:
-        return True
-    project_id = FIREBASE_CONFIG.get("projectId", "")
-    db_id = FIREBASE_CONFIG.get("firestoreDatabaseId") or "(default)"
-    uid = user.get("uid", "")
-    if not project_id or not uid:
-        return False
-    url = (
-        f"https://firestore.googleapis.com/v1/projects/{urllib.parse.quote(project_id)}"
-        f"/databases/{urllib.parse.quote(db_id)}/documents/users/{urllib.parse.quote(uid)}"
+def _read_store() -> dict:
+    data = _read_json_file(
+        TMP_SUBMISSIONS_STORE_PATH,
+        {"submissions": [], "contestParticipants": {}},
     )
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {raw_token}"})
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            role = payload.get("fields", {}).get("role", {}).get("stringValue", "")
-            return role in ("admin", "teacher")
-    except Exception:
-        return False
+    if not isinstance(data.get("submissions"), list):
+        data["submissions"] = []
+    if not isinstance(data.get("contestParticipants"), dict):
+        data["contestParticipants"] = {}
+    return data
+
+
+def _build_member_stats(uid: str) -> dict | None:
+    acc = _find_account_by_uid(uid)
+    if not acc:
+        return None
+    store = _read_store()
+    mine = [s for s in store["submissions"] if s.get("userId") == uid]
+    best_by_prob: dict[str, float] = {}
+    solved: set[str] = set()
+    ac_count = 0
+    for s in mine:
+        pid = str(s.get("problemId", ""))
+        sc = float(s.get("score", 0))
+        if s.get("status") == "AC":
+            ac_count += 1
+            solved.add(pid)
+        if sc > best_by_prob.get(pid, 0):
+            best_by_prob[pid] = sc
+    return {
+        "uid": acc["uid"],
+        "displayName": acc["displayName"],
+        "handle": acc["username"],
+        "role": acc["role"],
+        "solvedCount": len(solved),
+        "totalSubmissions": len(mine),
+        "acSubmissions": ac_count,
+        "totalScore": round(sum(best_by_prob.values()), 1),
+        "solvedProblemIds": list(solved),
+        "updatedAt": int(time.time() * 1000),
+    }
+
+
+def _build_leaderboard() -> list[dict]:
+    store = _read_store()
+    members = [a for a in ROSTER if a.get("role") != "admin"]
+    rows: list[dict] = []
+    for m in members:
+        mine = [s for s in store["submissions"] if s.get("userId") == m["uid"]]
+        best_by_prob: dict[str, float] = {}
+        solved: set[str] = set()
+        ac_count = 0
+        for s in mine:
+            pid = str(s.get("problemId", ""))
+            sc = float(s.get("score", 0))
+            if s.get("status") == "AC":
+                ac_count += 1
+                solved.add(pid)
+            if sc > best_by_prob.get(pid, 0):
+                best_by_prob[pid] = sc
+        rows.append({
+            "stt": m["stt"],
+            "uid": m["uid"],
+            "displayName": m["displayName"],
+            "handle": m["username"],
+            "className": m["className"],
+            "role": m["role"],
+            "solvedCount": len(solved),
+            "totalSubmissions": len(mine),
+            "acSubmissions": ac_count,
+            "totalScore": round(sum(best_by_prob.values()), 1),
+            "solvedProblemIds": list(solved),
+            "updatedAt": int(time.time() * 1000),
+        })
+    rows.sort(
+        key=lambda r: (
+            -r["totalScore"],
+            -r["solvedCount"],
+            -(r["acSubmissions"] / r["totalSubmissions"] if r["totalSubmissions"] else 0),
+            r["stt"],
+        )
+    )
+    return rows
+
+
+def _build_admin_overview() -> dict:
+    store = _read_store()
+    members = sorted(
+        [a for a in ROSTER if a.get("role") != "admin"],
+        key=lambda a: a.get("stt", 0),
+    )
+    summaries = []
+    for m in members:
+        mine = sorted(
+            [s for s in store["submissions"] if s.get("userId") == m["uid"]],
+            key=lambda s: s.get("createdAtMs", 0),
+            reverse=True,
+        )
+        best_score: dict[str, float] = {}
+        status_by_prob: dict[str, str] = {}
+        solved: set[str] = set()
+        ac_count = 0
+        for s in mine:
+            pid = str(s.get("problemId", ""))
+            sc = float(s.get("score", 0))
+            st = str(s.get("status", "WA"))
+            if st == "AC":
+                ac_count += 1
+                solved.add(pid)
+            prev = best_score.get(pid, -1)
+            if sc > prev or (sc == prev and st == "AC"):
+                best_score[pid] = sc
+                status_by_prob[pid] = st
+        summaries.append({
+            "stt": m["stt"],
+            "uid": m["uid"],
+            "username": m["username"],
+            "displayName": m["displayName"],
+            "className": m["className"],
+            "solvedCount": len(solved),
+            "totalScore": round(sum(best_score.values()), 1),
+            "totalSubmissions": len(mine),
+            "acSubmissions": ac_count,
+            "lastSubmissionAtMs": mine[0].get("createdAtMs") if mine else None,
+            "bestScoreByProblem": best_score,
+            "statusByProblem": status_by_prob,
+        })
+    return {
+        "members": summaries,
+        "submissions": store["submissions"][:300],
+    }
+
+
+def _verify_credentials(username: str, password: str) -> tuple[dict | None, str | None]:
+    acc = _find_account_by_username(username)
+    if not acc:
+        return None, "Tên tài khoản hoặc mật khẩu không chính xác."
+    clean = password.strip()
+    if not clean:
+        return None, "Vui lòng nhập mật khẩu."
+
+    state = _read_json_file(TMP_AUTH_STATE_PATH, {})
+    if acc.get("role") == "admin":
+        env_admin = os.environ.get("ADMIN_PASSWORD", "").strip()
+        if env_admin:
+            if hmac.compare_digest(clean, env_admin):
+                return acc, None
+            return None, "Mật khẩu Admin chưa chính xác."
+        stored_hash = state.get("adminPasswordHash")
+        if not stored_hash:
+            return None, "Chưa thiết lập mật khẩu Admin lần đầu. Hãy chuyển sang mục Thiết lập Admin."
+        if _verify_password_hash(clean, stored_hash):
+            return acc, None
+        return None, "Mật khẩu Admin chưa chính xác."
+
+    custom_hashes = state.get("memberPasswordHashes") or {}
+    if acc["uid"] in custom_hashes:
+        if _verify_password_hash(clean, custom_hashes[acc["uid"]]):
+            return acc, None
+        return None, "Tên tài khoản hoặc mật khẩu không chính xác."
+
+    env_member = os.environ.get("MEMBER_DEFAULT_PASSWORD", "").strip()
+    if env_member:
+        if hmac.compare_digest(clean, env_member):
+            return acc, None
+        return None, "Tên tài khoản hoặc mật khẩu không chính xác."
+
+    if hmac.compare_digest(clean.upper(), str(acc.get("className", "")).upper()):
+        return acc, None
+    return None, "Tên tài khoản hoặc mật khẩu không chính xác."
 
 
 class handler(BaseHTTPRequestHandler):
@@ -635,37 +858,232 @@ class handler(BaseHTTPRequestHandler):
             return auth_header[7:].strip()
         return ""
 
-    def _route_path(self) -> str:
+    def _require_session(self) -> dict | None:
+        session = _verify_session_token(self._extract_bearer())
+        if not session:
+            self._send_json(
+                401,
+                {"error": "Vui lòng đăng nhập tài khoản CLB TechTonic để thực hiện thao tác này."},
+            )
+            return None
+        return session
+
+    def _require_admin(self) -> dict | None:
+        session = self._require_session()
+        if not session:
+            return None
+        if session.get("role") not in ("admin", "teacher"):
+            self._send_json(
+                403,
+                {"error": "Chỉ tài khoản Quản trị viên (ADMIN) mới có quyền truy cập mục này."},
+            )
+            return None
+        return session
+
+    def _route_parts(self) -> tuple[str, dict[str, str]]:
         parsed = urllib.parse.urlparse(self.path)
-        return parsed.path.rstrip("/") or "/"
+        path = parsed.path.rstrip("/") or "/"
+        qs = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items() if v}
+        return path, qs
 
     def do_GET(self) -> None:
-        path = self._route_path()
+        path, qs = self._route_parts()
+
         if path in ("/api/health", "/api"):
             self._send_json(200, {"ok": True, "runtime": "vercel-python"})
             return
 
+        if path == "/api/auth/status":
+            state = _read_json_file(TMP_AUTH_STATE_PATH, {})
+            env_admin = os.environ.get("ADMIN_PASSWORD", "").strip()
+            env_member = os.environ.get("MEMBER_DEFAULT_PASSWORD", "").strip()
+            members = sorted(
+                [
+                    {
+                        "stt": a["stt"],
+                        "uid": a["uid"],
+                        "username": a["username"],
+                        "displayName": a["displayName"],
+                        "className": a["className"],
+                    }
+                    for a in ROSTER
+                    if a.get("role") != "admin"
+                ],
+                key=lambda x: x["stt"],
+            )
+            self._send_json(200, {
+                "needsAdminSetup": (not env_admin) and (not state.get("adminPasswordHash")),
+                "hasCustomMemberPassword": bool(env_member),
+                "members": members,
+            })
+            return
+
+        if path == "/api/auth/me":
+            session = self._require_session()
+            if not session:
+                return
+            acc = _find_account_by_uid(session["uid"])
+            if not acc:
+                self._send_json(401, {"error": "Tài khoản không tồn tại."})
+                return
+            self._send_json(200, {"user": acc, "stats": _build_member_stats(acc["uid"])})
+            return
+
+        if path == "/api/submissions":
+            store = _read_store()
+            uid = qs.get("userId", "").strip()
+            pid = qs.get("problemId", "").strip()
+            cid = qs.get("contestId", "").strip()
+            try:
+                lim = max(1, min(500, int(qs.get("limit", "100"))))
+            except ValueError:
+                lim = 100
+            rows = []
+            for s in store["submissions"]:
+                if uid and s.get("userId") != uid:
+                    continue
+                if pid and s.get("problemId") != pid:
+                    continue
+                if cid and s.get("contestId") != cid:
+                    continue
+                clean_row = {k: v for k, v in s.items() if k != "code"}
+                rows.append(clean_row)
+            rows.sort(key=lambda r: r.get("createdAtMs", 0), reverse=True)
+            self._send_json(200, {"submissions": rows[:lim]})
+            return
+
+        src_match = re.match(r"^/api/submissions/([^/]+)/source$", path)
+        if src_match:
+            session = self._require_session()
+            if not session:
+                return
+            sub_id = urllib.parse.unquote(src_match.group(1))
+            store = _read_store()
+            found = next((s for s in store["submissions"] if s.get("id") == sub_id), None)
+            if not found:
+                self._send_json(404, {"error": "Không tìm thấy bài nộp."})
+                return
+            if session.get("role") not in ("admin", "teacher") and found.get("userId") != session.get("uid"):
+                self._send_json(403, {"error": "Chỉ chủ bài nộp hoặc Quản trị viên mới được xem mã nguồn."})
+                return
+            self._send_json(200, {"code": found.get("code", "")})
+            return
+
+        if path == "/api/leaderboard":
+            self._send_json(200, {"leaderboard": _build_leaderboard()})
+            return
+
+        part_match = re.match(r"^/api/contests/([^/]+)/participants$", path)
+        if part_match:
+            cid = urllib.parse.unquote(part_match.group(1))
+            store = _read_store()
+            self._send_json(200, {"participants": store["contestParticipants"].get(cid, [])})
+            return
+
+        if path == "/api/admin/overview":
+            if not self._require_admin():
+                return
+            self._send_json(200, _build_admin_overview())
+            return
+
         match = re.match(r"^/api/admin/problems/([^/]+)/test-cases$", path)
         if match:
+            if not self._require_admin():
+                return
             problem_id = urllib.parse.unquote(match.group(1))
-            token = self._extract_bearer()
-            user = verify_firebase_id_token(token)
-            if not user:
-                self._send_json(401, {"error": "Vui lòng đăng nhập để thực hiện thao tác này."})
-                return
-            if not verify_staff_role(user, token):
-                self._send_json(403, {"error": "Chỉ Giáo viên hoặc Quản trị viên mới có quyền quản lý test case."})
-                return
             self._send_json(200, {"testCases": get_test_cases(problem_id)})
             return
 
         self._send_json(404, {"error": "API endpoint không tồn tại."})
 
     def do_POST(self) -> None:
-        path = self._route_path()
+        path, _ = self._route_parts()
         body, err = self._read_json_body()
         if err or body is None:
             self._send_json(400, {"error": err or "Yêu cầu không hợp lệ."})
+            return
+
+        if path == "/api/auth/setup-admin":
+            password = body.get("password")
+            if not isinstance(password, str) or len(password.strip()) < 6 or len(password.strip()) > 128:
+                self._send_json(400, {"error": "Mật khẩu Admin phải dài từ 6 đến 128 ký tự."})
+                return
+            if os.environ.get("ADMIN_PASSWORD", "").strip():
+                self._send_json(400, {"error": "Mật khẩu Admin đã được cấu hình sẵn trên máy chủ."})
+                return
+            state = _read_json_file(TMP_AUTH_STATE_PATH, {})
+            if state.get("adminPasswordHash"):
+                self._send_json(400, {"error": "Mật khẩu Admin đã được thiết lập trước đó."})
+                return
+            state["adminPasswordHash"] = _hash_password(password.strip())
+            _write_json_file(TMP_AUTH_STATE_PATH, state)
+            admin_acc = _find_account_by_uid("admin")
+            if not admin_acc:
+                self._send_json(500, {"error": "Không tìm thấy tài khoản Admin."})
+                return
+            self._send_json(200, {
+                "token": _create_session_token(admin_acc),
+                "user": admin_acc,
+                "stats": _build_member_stats("admin"),
+            })
+            return
+
+        if path == "/api/auth/login":
+            username = body.get("username")
+            password = body.get("password")
+            if not isinstance(username, str) or not isinstance(password, str):
+                self._send_json(400, {"error": "Vui lòng nhập đầy đủ tên tài khoản và mật khẩu."})
+                return
+            acc, login_err = _verify_credentials(username, password)
+            if login_err or not acc:
+                self._send_json(401, {"error": login_err or "Đăng nhập thất bại."})
+                return
+            self._send_json(200, {
+                "token": _create_session_token(acc),
+                "user": acc,
+                "stats": _build_member_stats(acc["uid"]),
+            })
+            return
+
+        if path == "/api/auth/change-password":
+            session = self._require_session()
+            if not session:
+                return
+            current_pwd = body.get("currentPassword")
+            new_pwd = body.get("newPassword")
+            if not isinstance(current_pwd, str) or not isinstance(new_pwd, str):
+                self._send_json(400, {"error": "Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới."})
+                return
+            acc = _find_account_by_uid(session["uid"])
+            if not acc:
+                self._send_json(401, {"error": "Tài khoản không tồn tại."})
+                return
+            verified_acc, verify_err = _verify_credentials(acc["username"], current_pwd)
+            if verify_err or not verified_acc:
+                self._send_json(400, {"error": "Mật khẩu hiện tại chưa chính xác."})
+                return
+            clean_new = new_pwd.strip()
+            min_len = 6 if acc.get("role") == "admin" else 4
+            if len(clean_new) < min_len or len(clean_new) > 128:
+                self._send_json(400, {"error": f"Mật khẩu mới phải dài từ {min_len} đến 128 ký tự."})
+                return
+            if clean_new == current_pwd.strip():
+                self._send_json(400, {"error": "Mật khẩu mới phải khác mật khẩu hiện tại."})
+                return
+            state = _read_json_file(TMP_AUTH_STATE_PATH, {})
+            if acc.get("role") == "admin":
+                if os.environ.get("ADMIN_PASSWORD", "").strip():
+                    self._send_json(400, {
+                        "error": "Mật khẩu Admin đang được cấu hình cố định qua biến môi trường ADMIN_PASSWORD trên máy chủ."
+                    })
+                    return
+                state["adminPasswordHash"] = _hash_password(clean_new)
+            else:
+                hashes = state.get("memberPasswordHashes") or {}
+                hashes[acc["uid"]] = _hash_password(clean_new)
+                state["memberPasswordHashes"] = hashes
+            _write_json_file(TMP_AUTH_STATE_PATH, state)
+            self._send_json(200, {"ok": True})
             return
 
         if path == "/api/run":
@@ -692,6 +1110,9 @@ class handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/judge/submit":
+            session = self._require_session()
+            if not session:
+                return
             problem_id = body.get("problemId")
             code = body.get("code")
             if not isinstance(problem_id, str) or not re.match(r"^[a-zA-Z0-9_-]{1,128}$", problem_id):
@@ -707,6 +1128,10 @@ class handler(BaseHTTPRequestHandler):
                 if isinstance(raw_sub_id, str) and re.match(r"^[a-zA-Z0-9_-]{1,128}$", raw_sub_id)
                 else f"sub_{uuid.uuid4().hex[:12]}"
             )
+            raw_title = body.get("problemTitle")
+            safe_title = raw_title.strip()[:160] if isinstance(raw_title, str) and raw_title.strip() else problem_id
+            raw_cid = body.get("contestId")
+            safe_cid = raw_cid if isinstance(raw_cid, str) and re.match(r"^[a-zA-Z0-9_-]{0,128}$", raw_cid) else ""
             try:
                 safe_time = max(200, min(10000, int(body.get("timeLimitMs") or 1000)))
                 safe_mem = max(32, min(1024, int(body.get("memoryLimitMb") or 256)))
@@ -718,7 +1143,7 @@ class handler(BaseHTTPRequestHandler):
             test_cases = get_test_cases(problem_id)
             if not test_cases:
                 self._send_json(400, {
-                    "error": "Bài tập này chưa có bộ test case trên máy chấm. Nếu bạn mới tạo bài trên Admin, hãy cấu hình máy chấm Docker (VITE_JUDGE_API_URL) để lưu test case lâu dài."
+                    "error": "Bài tập này chưa có bộ test case trên máy chấm."
                 })
                 return
 
@@ -730,29 +1155,103 @@ class handler(BaseHTTPRequestHandler):
                 scoring_mode=safe_mode,
                 max_score=safe_max_score,
             )
+
+            entry = {
+                "id": safe_sub_id,
+                "userId": session["uid"],
+                "userHandle": session["username"],
+                "userDisplayName": session["displayName"],
+                "userClassName": session.get("className", ""),
+                "problemId": problem_id,
+                "problemTitle": safe_title,
+                "contestId": safe_cid,
+                "language": "python3",
+                "status": result["status"],
+                "score": result["score"],
+                "maxScore": result["maxScore"],
+                "execTimeMs": result["execTimeMs"],
+                "memoryKb": result["memoryKb"],
+                "passedTests": result["passedTests"],
+                "totalTests": result["totalTests"],
+                "errorMessage": str(result.get("errorMessage", ""))[:2000],
+                "testResults": result.get("testResults", [])[:50],
+                "code": code[:65536],
+                "createdAtMs": int(time.time() * 1000),
+            }
+            store = _read_store()
+            store["submissions"] = [entry] + [s for s in store["submissions"] if s.get("id") != safe_sub_id]
+            store["submissions"] = store["submissions"][:2000]
+            if safe_cid:
+                existing = store["contestParticipants"].get(safe_cid, [])
+                if not any(p.get("uid") == session["uid"] for p in existing):
+                    existing.append({
+                        "uid": session["uid"],
+                        "contestId": safe_cid,
+                        "handle": session["username"],
+                        "displayName": session["displayName"],
+                        "joinedAt": int(time.time() * 1000),
+                    })
+                    store["contestParticipants"][safe_cid] = existing
+            _write_json_file(TMP_SUBMISSIONS_STORE_PATH, store)
+
             self._send_json(200, {
                 "jobId": str(uuid.uuid4()),
                 "submissionId": safe_sub_id,
                 **result,
+                "stats": _build_member_stats(session["uid"]),
             })
+            return
+
+        join_match = re.match(r"^/api/contests/([^/]+)/join$", path)
+        if join_match:
+            session = self._require_session()
+            if not session:
+                return
+            cid = urllib.parse.unquote(join_match.group(1))
+            store = _read_store()
+            existing = [p for p in store["contestParticipants"].get(cid, []) if p.get("uid") != session["uid"]]
+            existing.append({
+                "uid": session["uid"],
+                "contestId": cid,
+                "handle": session["username"],
+                "displayName": session["displayName"],
+                "joinedAt": int(time.time() * 1000),
+            })
+            store["contestParticipants"][cid] = existing
+            _write_json_file(TMP_SUBMISSIONS_STORE_PATH, store)
+            self._send_json(200, {"participants": existing})
+            return
+
+        pwd_match = re.match(r"^/api/admin/members/([^/]+)/password$", path)
+        if pwd_match:
+            if not self._require_admin():
+                return
+            target_uid = urllib.parse.unquote(pwd_match.group(1))
+            new_pass = body.get("password")
+            if not isinstance(new_pass, str) or len(new_pass.strip()) < 4 or len(new_pass.strip()) > 128:
+                self._send_json(400, {"error": "Mật khẩu phải dài từ 4 đến 128 ký tự."})
+                return
+            target = _find_account_by_uid(target_uid)
+            if not target or target.get("role") == "admin":
+                self._send_json(400, {"error": "Không tìm thấy tài khoản thành viên."})
+                return
+            state = _read_json_file(TMP_AUTH_STATE_PATH, {})
+            hashes = state.get("memberPasswordHashes") or {}
+            hashes[target_uid] = _hash_password(new_pass.strip())
+            state["memberPasswordHashes"] = hashes
+            _write_json_file(TMP_AUTH_STATE_PATH, state)
+            self._send_json(200, {"ok": True})
             return
 
         self._send_json(404, {"error": "API endpoint không tồn tại."})
 
     def do_PUT(self) -> None:
-        path = self._route_path()
+        path, _ = self._route_parts()
         match = re.match(r"^/api/admin/problems/([^/]+)/test-cases$", path)
         if not match:
             self._send_json(404, {"error": "API endpoint không tồn tại."})
             return
-
-        token = self._extract_bearer()
-        user = verify_firebase_id_token(token)
-        if not user:
-            self._send_json(401, {"error": "Vui lòng đăng nhập."})
-            return
-        if not verify_staff_role(user, token):
-            self._send_json(403, {"error": "Chỉ Giáo viên hoặc Quản trị viên mới có quyền quản lý test case."})
+        if not self._require_admin():
             return
 
         body, err = self._read_json_body()
@@ -768,19 +1267,12 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)})
 
     def do_DELETE(self) -> None:
-        path = self._route_path()
+        path, _ = self._route_parts()
         match = re.match(r"^/api/admin/problems/([^/]+)/test-cases$", path)
         if not match:
             self._send_json(404, {"error": "API endpoint không tồn tại."})
             return
-
-        token = self._extract_bearer()
-        user = verify_firebase_id_token(token)
-        if not user:
-            self._send_json(401, {"error": "Vui lòng đăng nhập."})
-            return
-        if not verify_staff_role(user, token):
-            self._send_json(403, {"error": "Chỉ Giáo viên hoặc Quản trị viên mới có quyền quản lý test case."})
+        if not self._require_admin():
             return
 
         problem_id = urllib.parse.unquote(match.group(1))

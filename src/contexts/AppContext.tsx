@@ -1,9 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { auth } from '../lib/firebase.ts';
-import { seedInitialBankIfNeeded, syncUserProfile } from '../lib/firestoreService.ts';
-import { getOrCreateGuestProfile, updateGuestProfile } from '../lib/localJudgeStore.ts';
-import type { JudgeProgressEvent, PublicProfile, UserPrivate } from '../types/judge.ts';
+import {
+  clearSessionToken,
+  fetchAuthStatus,
+  fetchCurrentSession,
+  loginWithAccount,
+  setupInitialAdmin,
+  type AuthStatusResponse,
+  type RosterAccount,
+} from '../lib/sessionAuth.ts';
+import type { JudgeProgressEvent, PublicProfile } from '../types/judge.ts';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -15,15 +20,18 @@ export interface ToastItem {
 
 interface AppContextValue {
   authReady: boolean;
-  firebaseUser: FirebaseUser | null;
-  userPrivate: UserPrivate | null;
-  publicProfile: PublicProfile;
+  authStatus: AuthStatusResponse | null;
+  refreshAuthStatus: () => Promise<void>;
+  currentUser: RosterAccount | null;
+  publicProfile: PublicProfile | null;
   isStaff: boolean;
   isAdmin: boolean;
   theme: ThemeMode;
   toggleTheme: () => void;
-  updateLocalProfile: (displayName: string, handle?: string) => PublicProfile;
-  syncLocalProfile: (profile: PublicProfile) => void;
+  login: (username: string, password: string) => Promise<RosterAccount>;
+  setupAdmin: (password: string) => Promise<RosterAccount>;
+  logout: () => void;
+  updateStats: (stats: PublicProfile | null) => void;
   refreshProfile: () => Promise<void>;
   liveJobs: Record<string, JudgeProgressEvent>;
   toasts: ToastItem[];
@@ -35,14 +43,13 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [authReady, setAuthReady] = useState(true);
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [userPrivate, setUserPrivate] = useState<UserPrivate | null>(null);
-  const [remoteProfile, setRemoteProfile] = useState<PublicProfile | null>(null);
-  const [guestProfile, setGuestProfile] = useState<PublicProfile>(() => getOrCreateGuestProfile());
+  const [authReady, setAuthReady] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [currentUser, setCurrentUser] = useState<RosterAccount | null>(null);
+  const [publicProfile, setPublicProfile] = useState<PublicProfile | null>(null);
   const [liveJobs, setLiveJobs] = useState<Record<string, JudgeProgressEvent>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [catalogVersion, setCatalogVersion] = useState(0);
+  const [catalogVersion] = useState(0);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -84,61 +91,79 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const loadRemoteUser = useCallback(async (fbUser: FirebaseUser | null) => {
-    setFirebaseUser(fbUser);
-    if (!fbUser) {
-      setUserPrivate(null);
-      setRemoteProfile(null);
-      setAuthReady(true);
-      return;
-    }
+  const refreshAuthStatus = useCallback(async () => {
     try {
-      const synced = await syncUserProfile(fbUser);
-      setUserPrivate(synced.userPrivate);
-      setRemoteProfile(synced.publicProfile);
-      if (synced.userPrivate.role === 'admin' || synced.userPrivate.role === 'teacher') {
-        const seeded = await seedInitialBankIfNeeded(fbUser.uid);
-        if (seeded) {
-          setCatalogVersion((v) => v + 1);
-        }
-      }
+      const status = await fetchAuthStatus();
+      setAuthStatus(status);
     } catch {
-      // Gracefully stay in local guest mode if Firebase is unavailable
-      setUserPrivate(null);
-      setRemoteProfile(null);
+      // Ignore transient network errors
     } finally {
       setAuthReady(true);
     }
   }, []);
 
   useEffect(() => {
-    try {
-      const unsub = onAuthStateChanged(auth, (u) => {
-        void loadRemoteUser(u);
-      });
-      return unsub;
-    } catch {
-      setAuthReady(true);
-      return undefined;
-    }
-  }, [loadRemoteUser]);
+    void refreshAuthStatus();
+  }, [refreshAuthStatus]);
 
-  const updateLocalProfile = useCallback((displayName: string, handle?: string): PublicProfile => {
-    const next = updateGuestProfile(displayName, handle);
-    setGuestProfile(next);
-    return next;
+  const login = useCallback(async (username: string, password: string): Promise<RosterAccount> => {
+    const { user, stats } = await loginWithAccount(username, password);
+    setCurrentUser(user);
+    setPublicProfile(
+      stats || {
+        uid: user.uid,
+        displayName: user.displayName,
+        handle: user.username,
+        role: user.role,
+        solvedCount: 0,
+        totalSubmissions: 0,
+        acSubmissions: 0,
+        totalScore: 0,
+        solvedProblemIds: [],
+      },
+    );
+    return user;
   }, []);
 
-  const syncLocalProfile = useCallback((profile: PublicProfile) => {
-    setGuestProfile(profile);
+  const setupAdmin = useCallback(async (password: string): Promise<RosterAccount> => {
+    const { user, stats } = await setupInitialAdmin(password);
+    setCurrentUser(user);
+    setPublicProfile(
+      stats || {
+        uid: user.uid,
+        displayName: user.displayName,
+        handle: user.username,
+        role: user.role,
+        solvedCount: 0,
+        totalSubmissions: 0,
+        acSubmissions: 0,
+        totalScore: 0,
+        solvedProblemIds: [],
+      },
+    );
+    await refreshAuthStatus();
+    return user;
+  }, [refreshAuthStatus]);
+
+  const logout = useCallback(() => {
+    clearSessionToken();
+    setCurrentUser(null);
+    setPublicProfile(null);
+    notify('Đã đăng xuất khỏi phiên làm việc.', 'info');
+  }, [notify]);
+
+  const updateStats = useCallback((stats: PublicProfile | null) => {
+    if (stats) {
+      setPublicProfile(stats);
+    }
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    setGuestProfile(getOrCreateGuestProfile());
-    if (auth.currentUser) {
-      await loadRemoteUser(auth.currentUser);
-    }
-  }, [loadRemoteUser]);
+    const res = await fetchCurrentSession();
+    if (!res) return;
+    setCurrentUser(res.user);
+    if (res.stats) setPublicProfile(res.stats);
+  }, []);
 
   // Real-time WebSocket connection for live Judge Queue updates
   const wsRef = useRef<WebSocket | null>(null);
@@ -205,23 +230,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const publicProfile = remoteProfile || guestProfile;
-  const isAdmin = userPrivate?.role === 'admin';
-  const isStaff = userPrivate?.role === 'admin' || userPrivate?.role === 'teacher';
+  const isAdmin = currentUser?.role === 'admin';
+  const isStaff = currentUser?.role === 'admin' || currentUser?.role === 'teacher';
 
   return (
     <AppContext.Provider
       value={{
         authReady,
-        firebaseUser,
-        userPrivate,
+        authStatus,
+        refreshAuthStatus,
+        currentUser,
         publicProfile,
         isStaff,
         isAdmin,
         theme,
         toggleTheme,
-        updateLocalProfile,
-        syncLocalProfile,
+        login,
+        setupAdmin,
+        logout,
+        updateStats,
         refreshProfile,
         liveJobs,
         toasts,

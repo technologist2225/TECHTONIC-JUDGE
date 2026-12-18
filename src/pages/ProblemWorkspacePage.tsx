@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  LogIn,
   Play,
   RotateCcw,
   Send,
@@ -17,18 +18,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { TechTonicGearIcon, VerdictBadge } from '../components/TechTonicBrand.tsx';
-import { authFetch } from '../lib/firebase.ts';
-import {
-  listSubmissions,
-  persistSubmissionAndUpdateStats,
-} from '../lib/firestoreService.ts';
-import {
-  listLocalSubmissions,
-  recordLocalSubmission,
-} from '../lib/localJudgeStore.ts';
+import { apiFetch, fetchServerSubmissions } from '../lib/sessionAuth.ts';
 import type {
   Contest,
   Problem,
+  PublicProfile,
   RunResult,
   Submission,
   TestCaseResult,
@@ -40,6 +34,7 @@ interface ProblemWorkspaceProps {
   problem: Problem;
   contestContext?: Contest | null;
   onBack: () => void;
+  onRequireLogin: () => void;
   onSubmissionComplete?: () => void;
 }
 
@@ -47,10 +42,10 @@ export function ProblemWorkspacePage({
   problem,
   contestContext,
   onBack,
+  onRequireLogin,
   onSubmissionComplete,
 }: ProblemWorkspaceProps) {
-  const { firebaseUser, publicProfile, theme, liveJobs, notify, syncLocalProfile, refreshProfile } =
-    useApp();
+  const { currentUser, theme, liveJobs, notify, updateStats } = useApp();
 
   const isContestMode = Boolean(contestContext);
   const initialTemplate = isContestMode ? '' : problem.starterCode || '';
@@ -119,28 +114,18 @@ export function ProblemWorkspacePage({
   }, [problem.id, problem.sampleCases]);
 
   const loadMyHistory = async () => {
+    if (!currentUser) {
+      setMyHistory([]);
+      return;
+    }
     setLoadingHistory(true);
     try {
-      const localSubs = listLocalSubmissions({
+      const subs = await fetchServerSubmissions({
         problemId: problem.id,
-        limitCount: 30,
+        userId: currentUser.uid,
+        limit: 30,
       });
-      let remoteSubs: Submission[] = [];
-      if (firebaseUser) {
-        remoteSubs = await listSubmissions({
-          problemId: problem.id,
-          userId: firebaseUser.uid,
-          limitCount: 25,
-        });
-      }
-      const mergedMap = new Map<string, Submission>();
-      for (const s of [...localSubs, ...remoteSubs]) {
-        if (!mergedMap.has(s.id)) mergedMap.set(s.id, s);
-      }
-      const merged = Array.from(mergedMap.values()).sort(
-        (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0),
-      );
-      setMyHistory(merged);
+      setMyHistory(subs);
     } catch (err) {
       console.error('Failed to load problem submission history:', err);
     } finally {
@@ -152,7 +137,7 @@ export function ProblemWorkspacePage({
     if (leftTab === 'history') {
       void loadMyHistory();
     }
-  }, [leftTab, firebaseUser, problem.id]);
+  }, [leftTab, currentUser, problem.id]);
 
   const activeLiveEvent = activeSubId ? liveJobs[activeSubId] : undefined;
 
@@ -175,7 +160,7 @@ export function ProblemWorkspacePage({
     setRunningCustom(true);
     setCustomResult(null);
     try {
-      const res = await authFetch('/api/run', {
+      const res = await apiFetch('/api/run', {
         method: 'POST',
         body: JSON.stringify({
           code,
@@ -198,6 +183,11 @@ export function ProblemWorkspacePage({
   };
 
   const handleSubmit = async () => {
+    if (!currentUser) {
+      notify('Vui lòng đăng nhập tài khoản thành viên CLB để nộp bài chấm điểm.', 'info');
+      onRequireLogin();
+      return;
+    }
     if (!code.trim()) {
       notify('Mã nguồn đang trống.', 'error');
       return;
@@ -210,11 +200,13 @@ export function ProblemWorkspacePage({
     setLatestJudge(null);
 
     try {
-      const res = await authFetch('/api/judge/submit', {
+      const res = await apiFetch('/api/judge/submit', {
         method: 'POST',
         body: JSON.stringify({
           submissionId,
           problemId: problem.id,
+          problemTitle: problem.title,
+          contestId: contestContext?.id || '',
           code,
           timeLimitMs: problem.timeLimitMs,
           memoryLimitMb: problem.memoryLimitMb,
@@ -224,7 +216,12 @@ export function ProblemWorkspacePage({
       });
       const data = await res.json();
       if (!res.ok) {
-        notify(data.error || 'Chấm bài thất bại.', 'error');
+        if (res.status === 401) {
+          notify('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'error');
+          onRequireLogin();
+        } else {
+          notify(data.error || 'Chấm bài thất bại.', 'error');
+        }
         setSubmitting(false);
         return;
       }
@@ -255,33 +252,8 @@ export function ProblemWorkspacePage({
       };
 
       setLatestJudge(verdict);
-
-      // Persist immediately in browser local storage so submission history & stats work with zero login
-      const { profile: updatedGuest } = recordLocalSubmission({
-        submissionId,
-        user: publicProfile,
-        problem,
-        contestId: contestContext?.id || '',
-        code,
-        verdict,
-      });
-      syncLocalProfile(updatedGuest);
-
-      // Optional background sync to Firestore if signed in
-      if (firebaseUser) {
-        try {
-          await persistSubmissionAndUpdateStats({
-            submissionId,
-            user: publicProfile,
-            problem,
-            contestId: contestContext?.id || '',
-            code,
-            verdict,
-          });
-          await refreshProfile();
-        } catch (syncErr) {
-          console.warn('Firestore sync skipped (saved locally):', syncErr);
-        }
+      if (data.stats) {
+        updateStats(data.stats as PublicProfile);
       }
 
       onSubmissionComplete?.();
@@ -450,6 +422,20 @@ export function ProblemWorkspacePage({
                   </div>
                 )}
               </>
+            ) : !currentUser ? (
+              <div className="py-10 text-center space-y-3">
+                <p className="text-sm text-[#4A608A] dark:text-[#93ACD6]">
+                  Đăng nhập tài khoản thành viên CLB để xem lịch sử nộp bài của bạn.
+                </p>
+                <button
+                  type="button"
+                  onClick={onRequireLogin}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0033DD] text-white text-xs font-bold cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Đăng nhập ngay</span>
+                </button>
+              </div>
             ) : loadingHistory ? (
               <div className="py-8 text-center text-sm text-[#4A608A]">Đang tải lịch sử...</div>
             ) : myHistory.length === 0 ? (
@@ -506,6 +492,11 @@ export function ProblemWorkspacePage({
               <div className="flex items-center gap-2 text-xs font-mono font-semibold text-[#0A1F44] dark:text-white">
                 <Terminal className="w-4 h-4 text-[#0066E6] dark:text-[#00BFFF]" />
                 <span>Python 3.11</span>
+                {currentUser && (
+                  <span className="font-sans text-[11px] text-[#4A608A] dark:text-[#93ACD6]">
+                    · {currentUser.displayName} ({currentUser.username})
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -534,10 +525,14 @@ export function ProblemWorkspacePage({
                 >
                   {submitting ? (
                     <TechTonicGearIcon spinning variant="white" className="w-3.5 h-3.5" />
-                  ) : (
+                  ) : currentUser ? (
                     <Send className="w-3.5 h-3.5" />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5" />
                   )}
-                  <span>{submitting ? 'Đang chấm...' : 'Nộp bài'}</span>
+                  <span>
+                    {submitting ? 'Đang chấm...' : currentUser ? 'Nộp bài' : 'Đăng nhập để nộp'}
+                  </span>
                 </button>
               </div>
             </div>

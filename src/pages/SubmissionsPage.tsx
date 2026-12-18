@@ -2,39 +2,28 @@ import { useEffect, useMemo, useState } from 'react';
 import { Code2, RefreshCw, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { VerdictBadge } from '../components/TechTonicBrand.tsx';
-import { getSubmissionSourceCode, listSubmissions } from '../lib/firestoreService.ts';
-import { getLocalSubmissionCode, listLocalSubmissions } from '../lib/localJudgeStore.ts';
+import { fetchServerSubmissions, fetchSubmissionSource } from '../lib/sessionAuth.ts';
 import type { Submission, Verdict } from '../types/judge.ts';
 
 export function SubmissionsPage() {
-  const { firebaseUser, publicProfile, isStaff } = useApp();
-  const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const { currentUser, isStaff } = useApp();
+  const [submissions, setSubmissions] = useState<(Submission & { userClassName?: string })[]>([]);
   const [loading, setLoading] = useState(true);
   const [onlyMine, setOnlyMine] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'ALL' | Verdict>('ALL');
 
-  const [selected, setSelected] = useState<Submission | null>(null);
+  const [selected, setSelected] = useState<(Submission & { userClassName?: string }) | null>(null);
   const [sourceCode, setSourceCode] = useState<string | null>(null);
   const [loadingCode, setLoadingCode] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const localRows = listLocalSubmissions({
-        userId: onlyMine ? publicProfile.uid : undefined,
-        limitCount: 80,
+      const rows = await fetchServerSubmissions({
+        userId: onlyMine && currentUser ? currentUser.uid : undefined,
+        limit: 120,
       });
-      const remoteRows = await listSubmissions({
-        userId: onlyMine ? publicProfile.uid : undefined,
-        limitCount: 80,
-      });
-      const mergedMap = new Map<string, Submission>();
-      for (const row of [...localRows, ...remoteRows]) {
-        if (!mergedMap.has(row.id)) mergedMap.set(row.id, row);
-      }
-      setSubmissions(
-        Array.from(mergedMap.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)),
-      );
+      setSubmissions(rows);
     } catch (err) {
       console.error('Failed to load submissions:', err);
     } finally {
@@ -44,27 +33,21 @@ export function SubmissionsPage() {
 
   useEffect(() => {
     void loadData();
-  }, [onlyMine, publicProfile.uid]);
+  }, [onlyMine, currentUser?.uid]);
 
   const filtered = useMemo(() => {
     return submissions.filter((s) => (statusFilter === 'ALL' ? true : s.status === statusFilter));
   }, [submissions, statusFilter]);
 
-  const openDetail = async (sub: Submission) => {
+  const openDetail = async (sub: Submission & { userClassName?: string }) => {
     setSelected(sub);
     setSourceCode(null);
 
-    const localCode = getLocalSubmissionCode(sub.id);
-    if (localCode !== null) {
-      setSourceCode(localCode);
-      return;
-    }
-
-    const canViewCode = Boolean(firebaseUser && (firebaseUser.uid === sub.userId || isStaff));
+    const canViewCode = Boolean(currentUser && (currentUser.uid === sub.userId || isStaff));
     if (canViewCode) {
       setLoadingCode(true);
       try {
-        const code = await getSubmissionSourceCode(sub.id);
+        const code = await fetchSubmissionSource(sub.id);
         setSourceCode(code);
       } catch {
         setSourceCode(null);
@@ -87,30 +70,32 @@ export function SubmissionsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B]">
-            <button
-              type="button"
-              onClick={() => setOnlyMine(false)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                !onlyMine
-                  ? 'bg-[#0033DD] text-white'
-                  : 'text-[#4A608A] dark:text-[#93ACD6]'
-              }`}
-            >
-              Toàn hệ thống
-            </button>
-            <button
-              type="button"
-              onClick={() => setOnlyMine(true)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                onlyMine
-                  ? 'bg-[#0033DD] text-white'
-                  : 'text-[#4A608A] dark:text-[#93ACD6]'
-              }`}
-            >
-              Bài nộp của tôi
-            </button>
-          </div>
+          {currentUser && (
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B]">
+              <button
+                type="button"
+                onClick={() => setOnlyMine(false)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  !onlyMine
+                    ? 'bg-[#0033DD] text-white'
+                    : 'text-[#4A608A] dark:text-[#93ACD6]'
+                }`}
+              >
+                Toàn hệ thống
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnlyMine(true)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  onlyMine
+                    ? 'bg-[#0033DD] text-white'
+                    : 'text-[#4A608A] dark:text-[#93ACD6]'
+                }`}
+              >
+                Bài nộp của tôi
+              </button>
+            </div>
+          )}
 
           <select
             value={statusFilter}
@@ -168,8 +153,13 @@ export function SubmissionsPage() {
                     <td className="py-3 px-4 font-mono text-xs text-[#4A608A] dark:text-[#93ACD6] whitespace-nowrap tabular-nums">
                       {new Date(sub.createdAtMs || Date.now()).toLocaleString('vi-VN')}
                     </td>
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-[#0033DD] dark:text-[#00BFFF]">
-                      @{sub.userHandle}
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-xs text-[#0A1F44] dark:text-white">
+                        {sub.userDisplayName}
+                      </div>
+                      <div className="font-mono text-[11px] text-[#0033DD] dark:text-[#00BFFF]">
+                        @{sub.userHandle} {sub.userClassName ? `· ${sub.userClassName}` : ''}
+                      </div>
                     </td>
                     <td className="py-3 px-4 font-medium text-[#0A1F44] dark:text-white">
                       {sub.problemTitle}
@@ -201,7 +191,8 @@ export function SubmissionsPage() {
                   {selected.problemTitle}
                 </h2>
                 <div className="text-xs text-[#4A608A] dark:text-[#93ACD6] font-mono">
-                  @{selected.userHandle} · {new Date(selected.createdAtMs || Date.now()).toLocaleString('vi-VN')}
+                  {selected.userDisplayName} (@{selected.userHandle}) ·{' '}
+                  {new Date(selected.createdAtMs || Date.now()).toLocaleString('vi-VN')}
                 </div>
               </div>
               <button
@@ -272,7 +263,7 @@ export function SubmissionsPage() {
                 </div>
               )}
 
-              {/* Source Code (Owner or Staff only) */}
+              {/* Source Code (Owner or Admin only, enforced server-side) */}
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#0A1F44] dark:text-white">
                   <Code2 className="w-4 h-4 text-[#0066E6] dark:text-[#00BFFF]" />
@@ -288,7 +279,7 @@ export function SubmissionsPage() {
                   </pre>
                 ) : (
                   <div className="p-4 rounded-xl bg-[#F4F8FF] dark:bg-[#07122B] text-xs text-[#4A608A] dark:text-[#93ACD6]">
-                    Mã nguồn được bảo mật — chỉ chủ bài nộp hoặc Giáo viên/Admin mới có quyền xem.
+                    Mã nguồn được bảo mật — chỉ chủ bài nộp hoặc tài khoản ADMIN mới có quyền xem.
                   </div>
                 )}
               </div>

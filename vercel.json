@@ -6,7 +6,7 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 30,
-      "includeFiles": "{firebase-applet-config.json,api/_seed_testcases.json}"
+      "includeFiles": "{firebase-applet-config.json,api/_seed_testcases.json,data/members-roster.json}"
     }
   },
   "rewrites": [

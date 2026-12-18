@@ -1,0 +1,170 @@
+[
+  {
+    "stt": 0,
+    "uid": "admin",
+    "username": "admin",
+    "displayName": "Quản trị viên TechTonic",
+    "className": "ADMIN",
+    "role": "admin"
+  },
+  {
+    "stt": 1,
+    "uid": "tt01",
+    "username": "tt01",
+    "displayName": "Nguyễn Thị Kiều Giang",
+    "className": "52K21.1",
+    "role": "member"
+  },
+  {
+    "stt": 2,
+    "uid": "tt02",
+    "username": "tt02",
+    "displayName": "Huỳnh Thị Ngọc Hạnh",
+    "className": "52K21.2",
+    "role": "member"
+  },
+  {
+    "stt": 3,
+    "uid": "tt03",
+    "username": "tt03",
+    "displayName": "Hồ Thị Minh Tâm",
+    "className": "52K21.2",
+    "role": "member"
+  },
+  {
+    "stt": 4,
+    "uid": "tt04",
+    "username": "tt04",
+    "displayName": "Nguyễn Trần Tú Quyên",
+    "className": "52K21.1",
+    "role": "member"
+  },
+  {
+    "stt": 5,
+    "uid": "tt05",
+    "username": "tt05",
+    "displayName": "Hồ Thị Quỳnh Hương",
+    "className": "52K14",
+    "role": "member"
+  },
+  {
+    "stt": 6,
+    "uid": "tt06",
+    "username": "tt06",
+    "displayName": "Võ Thùy Dương",
+    "className": "51K14",
+    "role": "member"
+  },
+  {
+    "stt": 7,
+    "uid": "tt07",
+    "username": "tt07",
+    "displayName": "Trần Thị Bảo Anh",
+    "className": "52K12",
+    "role": "member"
+  },
+  {
+    "stt": 8,
+    "uid": "tt08",
+    "username": "tt08",
+    "displayName": "Lê Thị Kiều Oanh",
+    "className": "51K14",
+    "role": "member"
+  },
+  {
+    "stt": 9,
+    "uid": "tt09",
+    "username": "tt09",
+    "displayName": "Nguyễn Minh Hằng",
+    "className": "52K22.3",
+    "role": "member"
+  },
+  {
+    "stt": 10,
+    "uid": "tt10",
+    "username": "tt10",
+    "displayName": "Trương Thị Huyền Trang",
+    "className": "52K14",
+    "role": "member"
+  },
+  {
+    "stt": 11,
+    "uid": "tt11",
+    "username": "tt11",
+    "displayName": "Đoàn Thị Lan Phương",
+    "className": "52K14",
+    "role": "member"
+  },
+  {
+    "stt": 12,
+    "uid": "tt12",
+    "username": "tt12",
+    "displayName": "Nguyễn Thị Thảo Nguyên",
+    "className": "52K36",
+    "role": "member"
+  },
+  {
+    "stt": 13,
+    "uid": "tt13",
+    "username": "tt13",
+    "displayName": "Lê Thị Thùy Dung",
+    "className": "52K36",
+    "role": "member"
+  },
+  {
+    "stt": 14,
+    "uid": "tt14",
+    "username": "tt14",
+    "displayName": "Trần Nhật Uyên",
+    "className": "52K36-P",
+    "role": "member"
+  },
+  {
+    "stt": 15,
+    "uid": "tt15",
+    "username": "tt15",
+    "displayName": "Cao Thị Mỹ Ngân",
+    "className": "52K21.2",
+    "role": "member"
+  },
+  {
+    "stt": 16,
+    "uid": "tt16",
+    "username": "tt16",
+    "displayName": "Lê Minh Ngọc Ái",
+    "className": "52K36",
+    "role": "member"
+  },
+  {
+    "stt": 17,
+    "uid": "tt17",
+    "username": "tt17",
+    "displayName": "Trần Thanh Nhân",
+    "className": "52K36-P",
+    "role": "member"
+  },
+  {
+    "stt": 18,
+    "uid": "tt18",
+    "username": "tt18",
+    "displayName": "Lê Thị Hoài Nhung",
+    "className": "52K36",
+    "role": "member"
+  },
+  {
+    "stt": 19,
+    "uid": "tt19",
+    "username": "tt19",
+    "displayName": "Nguyễn Thị Kim Uyên",
+    "className": "52K36-P",
+    "role": "member"
+  },
+  {
+    "stt": 20,
+    "uid": "tt20",
+    "username": "tt20",
+    "displayName": "Phạm Huỳnh Bảo Duyên",
+    "className": "52K35.2-P",
+    "role": "member"
+  }
+]

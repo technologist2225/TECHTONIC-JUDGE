@@ -2,18 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Calendar, Clock, Download, Trophy, Users } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { VerdictBadge } from '../components/TechTonicBrand.tsx';
+import { computeContestStandings, downloadCsvFile } from '../lib/catalogService.ts';
 import {
-  computeContestStandings,
-  downloadCsvFile,
-  joinContest,
-  listContestParticipants,
-  listSubmissions,
-} from '../lib/firestoreService.ts';
-import {
-  joinLocalContest,
-  listLocalContestParticipants,
-  listLocalSubmissions,
-} from '../lib/localJudgeStore.ts';
+  fetchContestParticipants,
+  fetchServerSubmissions,
+  joinServerContestApi,
+} from '../lib/sessionAuth.ts';
 import type { Contest, ContestParticipant, Problem, Submission } from '../types/judge.ts';
 
 function getContestPhase(contest: Contest, nowMs: number): 'upcoming' | 'running' | 'ended' {
@@ -193,6 +187,7 @@ interface ContestDetailPageProps {
   contest: Contest;
   allProblems: Problem[];
   onBack: () => void;
+  onRequireLogin: () => void;
   onOpenContestProblem: (problem: Problem, contest: Contest) => void;
 }
 
@@ -200,9 +195,10 @@ export function ContestDetailPage({
   contest,
   allProblems,
   onBack,
+  onRequireLogin,
   onOpenContestProblem,
 }: ContestDetailPageProps) {
-  const { firebaseUser, publicProfile, isStaff, notify } = useApp();
+  const { currentUser, isStaff, notify } = useApp();
   const [tab, setTab] = useState<'problems' | 'standings' | 'submissions'>('problems');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [participants, setParticipants] = useState<ContestParticipant[]>([]);
@@ -218,27 +214,12 @@ export function ContestDetailPage({
   const loadContestData = async () => {
     setLoadingData(true);
     try {
-      const localParts = listLocalContestParticipants(contest.id);
-      const localSubs = listLocalSubmissions({ contestId: contest.id, limitCount: 200 });
-      const [remoteParts, remoteSubs] = await Promise.all([
-        listContestParticipants(contest.id),
-        listSubmissions({ contestId: contest.id, limitCount: 200 }),
+      const [parts, subs] = await Promise.all([
+        fetchContestParticipants(contest.id),
+        fetchServerSubmissions({ contestId: contest.id, limit: 200 }),
       ]);
-
-      const partMap = new Map<string, ContestParticipant>();
-      for (const p of [...localParts, ...remoteParts]) {
-        if (!partMap.has(p.uid)) partMap.set(p.uid, p);
-      }
-
-      const subMap = new Map<string, Submission>();
-      for (const s of [...localSubs, ...remoteSubs]) {
-        if (!subMap.has(s.id)) subMap.set(s.id, s);
-      }
-
-      setParticipants(Array.from(partMap.values()));
-      setSubmissions(
-        Array.from(subMap.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)),
-      );
+      setParticipants(parts);
+      setSubmissions(subs);
     } catch (err) {
       console.error('Error loading contest data:', err);
     } finally {
@@ -251,7 +232,7 @@ export function ContestDetailPage({
   }, [contest.id]);
 
   const phase = getContestPhase(contest, nowMs);
-  const isJoined = participants.some((p) => p.uid === publicProfile.uid);
+  const isJoined = Boolean(currentUser && participants.some((p) => p.uid === currentUser.uid));
 
   const problemMap = useMemo(() => {
     const map = new Map<string, Problem>();
@@ -265,28 +246,18 @@ export function ContestDetailPage({
   );
 
   const handleJoin = async () => {
+    if (!currentUser) {
+      notify('Vui lòng đăng nhập tài khoản CLB để đăng ký tham gia kỳ thi.', 'info');
+      onRequireLogin();
+      return;
+    }
     setJoining(true);
     try {
-      joinLocalContest(contest.id, {
-        uid: publicProfile.uid,
-        handle: publicProfile.handle,
-        displayName: publicProfile.displayName,
-      });
-      if (firebaseUser) {
-        try {
-          await joinContest(contest.id, {
-            uid: firebaseUser.uid,
-            handle: publicProfile.handle,
-            displayName: publicProfile.displayName,
-          });
-        } catch {
-          // Saved locally even if Firestore is unavailable
-        }
-      }
+      const next = await joinServerContestApi(contest.id);
+      setParticipants(next);
       notify(`Bạn đã tham gia "${contest.title}"!`, 'success');
-      await loadContestData();
-    } catch {
-      notify('Không thể đăng ký kỳ thi. Vui lòng thử lại.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Không thể đăng ký kỳ thi.', 'error');
     } finally {
       setJoining(false);
     }
@@ -295,7 +266,7 @@ export function ContestDetailPage({
   const handleExportCsv = () => {
     const headers = [
       'Hạng',
-      'Handle',
+      'Tài khoản',
       'Họ tên',
       contest.mode === 'icpc' ? 'Số bài AC' : 'Tổng điểm',
       contest.mode === 'icpc' ? 'Penalty (phút)' : 'Số bài AC',
@@ -587,7 +558,14 @@ export function ContestDetailPage({
                 <tbody className="divide-y divide-[#D5E2F8] dark:divide-[#1F356B]">
                   {submissions.map((sub) => (
                     <tr key={sub.id}>
-                      <td className="py-3 px-4 font-mono text-xs">@{sub.userHandle}</td>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-xs text-[#0A1F44] dark:text-white">
+                          {sub.userDisplayName}
+                        </div>
+                        <div className="font-mono text-[11px] text-[#4A608A] dark:text-[#93ACD6]">
+                          @{sub.userHandle}
+                        </div>
+                      </td>
                       <td className="py-3 px-4 font-medium text-[#0A1F44] dark:text-white">
                         {sub.problemTitle}
                       </td>
