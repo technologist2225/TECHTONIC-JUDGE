@@ -1,0 +1,34 @@
+services:
+  judge-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: techtonic-judge-web
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - PYTHON_BIN=python3
+    volumes:
+      - judge_testcases:/app/.judge-data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+
+  # Pre-build isolated sandbox image used by Docker-backed judge workers
+  python-sandbox:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.sandbox
+    image: techtonic-python-sandbox:latest
+    profiles:
+      - sandbox-build
+
+volumes:
+  judge_testcases:

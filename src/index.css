@@ -1,0 +1,184 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================================
+ * TECH TONIC BRAND THEME — Single Source of Truth
+ * Change brand colors or typography here to restyle the entire application.
+ * ============================================================================ */
+:root {
+  --tt-primary-dark: #0033DD;
+  --tt-primary: #0066E6;
+  --tt-primary-mid: #0070E8;
+  --tt-accent: #00BFFF;
+  --tt-white: #FFFFFF;
+
+  --tt-bg: #F4F8FF;
+  --tt-surface: #FFFFFF;
+  --tt-surface-muted: #EAF2FF;
+  --tt-border: #D5E2F8;
+  --tt-text: #0A1F44;
+  --tt-text-muted: #4A608A;
+
+  /* Verdict semantic colors */
+  --tt-status-ac: #16A34A;
+  --tt-status-wa: #DC2626;
+  --tt-status-tle: #F59E0B;
+  --tt-status-mle: #F59E0B;
+  --tt-status-re: #7C3AED;
+  --tt-status-ce: #6B7280;
+
+  --font-display: "Lexend", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dark {
+  --tt-bg: #07122B;
+  --tt-surface: #0D1B3E;
+  --tt-surface-muted: #132550;
+  --tt-border: #1F356B;
+  --tt-text: #EDF3FF;
+  --tt-text-muted: #93ACD6;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--tt-bg);
+    color: var(--tt-text);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tt-hero-gradient {
+  background: linear-gradient(135deg, var(--tt-primary-dark) 0%, var(--tt-primary) 52%, var(--tt-primary-mid) 100%);
+}
+
+.tt-nav-gradient {
+  background: linear-gradient(90deg, var(--tt-primary-dark) 0%, var(--tt-primary) 100%);
+}
+
+.tt-headline-shadow {
+  text-shadow: 0 4px 18px rgba(0, 20, 88, 0.35);
+}
+
+@keyframes tt-gear-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tt-gear-spin {
+  animation: tt-gear-spin 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tt-gear-spin {
+    animation-duration: 8s;
+  }
+}
+
+/* Clean Markdown + KaTeX typography for problem statements */
+.tt-prose h1,
+.tt-prose h2,
+.tt-prose h3 {
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--tt-text);
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+
+.tt-prose h2 {
+  font-size: 1.125rem;
+  border-bottom: 1px solid var(--tt-border);
+  padding-bottom: 0.35rem;
+}
+
+.tt-prose h3 {
+  font-size: 1rem;
+}
+
+.tt-prose p {
+  margin-top: 0.5rem;
+  margin-bottom: 0.75rem;
+  line-height: 1.7;
+  color: var(--tt-text);
+}
+
+.tt-prose ul,
+.tt-prose ol {
+  margin: 0.5rem 0 0.85rem 1.25rem;
+  line-height: 1.65;
+}
+
+.tt-prose ul {
+  list-style-type: disc;
+}
+
+.tt-prose ol {
+  list-style-type: decimal;
+}
+
+.tt-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.tt-prose code:not(pre code) {
+  background-color: var(--tt-surface-muted);
+  color: var(--tt-primary-dark);
+  padding: 0.12rem 0.4rem;
+  border-radius: 6px;
+  font-size: 0.875em;
+  font-weight: 500;
+}
+
+.dark .tt-prose code:not(pre code) {
+  color: var(--tt-accent);
+}
+
+.tt-prose pre {
+  background-color: #081533;
+  color: #E8F0FF;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+  font-size: 0.875rem;
+}
+
+.tt-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+  font-size: 0.875rem;
+}
+
+.tt-prose th,
+.tt-prose td {
+  border: 1px solid var(--tt-border);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.tt-prose th {
+  background-color: var(--tt-surface-muted);
+  font-weight: 600;
+}
+
+/* Tabular numbers utility for leaderboards & judge telemetry */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

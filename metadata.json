@@ -1,0 +1,6 @@
+{
+  "name": "TECH TONIC Judge",
+  "description": "Hệ thống chấm bài lập trình Python tự động của Câu lạc bộ Công nghệ TECH TONIC — luyện tập, thi đấu ICPC/IOI và quản trị bài tập trực tuyến.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

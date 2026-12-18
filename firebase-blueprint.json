@@ -1,0 +1,492 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private club member account containing PII (email) and authoritative RBAC role.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["member", "teacher", "admin"]
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "handle", "role", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public non-PII club member profile and problem-solving statistics for leaderboards.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["member", "teacher", "admin"]
+        },
+        "solvedCount": {
+          "type": "number"
+        },
+        "totalSubmissions": {
+          "type": "number"
+        },
+        "acSubmissions": {
+          "type": "number"
+        },
+        "totalScore": {
+          "type": "number"
+        },
+        "solvedProblemIds": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "handle",
+        "role",
+        "solvedCount",
+        "totalSubmissions",
+        "acSubmissions",
+        "totalScore",
+        "solvedProblemIds",
+        "updatedAt"
+      ]
+    },
+    "Problem": {
+      "title": "Problem",
+      "description": "Python programming problem with Markdown/LaTeX statement, limits, scoring mode, and sample cases.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "statementMd": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 30000
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"]
+        },
+        "tags": {
+          "type": "array"
+        },
+        "timeLimitMs": {
+          "type": "number"
+        },
+        "memoryLimitMb": {
+          "type": "number"
+        },
+        "scoringMode": {
+          "type": "string",
+          "enum": ["all_or_nothing", "weighted"]
+        },
+        "maxScore": {
+          "type": "number"
+        },
+        "sampleCases": {
+          "type": "array"
+        },
+        "starterCode": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "testCaseCount": {
+          "type": "number"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "slug",
+        "title",
+        "statementMd",
+        "difficulty",
+        "tags",
+        "timeLimitMs",
+        "memoryLimitMb",
+        "scoringMode",
+        "maxScore",
+        "sampleCases",
+        "starterCode",
+        "testCaseCount",
+        "isPublished",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Contest": {
+      "title": "Contest",
+      "description": "Timed programming contest supporting ICPC or IOI standings.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["icpc", "ioi"]
+        },
+        "startTime": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "endTime": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "problemRefs": {
+          "type": "array"
+        },
+        "isPublished": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "slug",
+        "title",
+        "description",
+        "mode",
+        "startTime",
+        "endTime",
+        "problemRefs",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContestParticipant": {
+      "title": "ContestParticipant",
+      "description": "Registration record for a user joining a contest.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "contestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "handle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "contestId", "handle", "displayName", "joinedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Publicly visible submission verdict and per-test execution metrics (no source code).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userHandle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userDisplayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "problemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "problemTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "contestId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "language": {
+          "type": "string",
+          "enum": ["python3"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["QUEUED", "RUNNING", "AC", "WA", "TLE", "MLE", "RE", "CE"]
+        },
+        "score": {
+          "type": "number"
+        },
+        "maxScore": {
+          "type": "number"
+        },
+        "execTimeMs": {
+          "type": "number"
+        },
+        "memoryKb": {
+          "type": "number"
+        },
+        "passedTests": {
+          "type": "number"
+        },
+        "totalTests": {
+          "type": "number"
+        },
+        "errorMessage": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "testResults": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userHandle",
+        "userDisplayName",
+        "problemId",
+        "problemTitle",
+        "contestId",
+        "language",
+        "status",
+        "score",
+        "maxScore",
+        "execTimeMs",
+        "memoryKb",
+        "passedTests",
+        "totalTests",
+        "errorMessage",
+        "testResults",
+        "createdAt"
+      ]
+    },
+    "SubmissionSource": {
+      "title": "SubmissionSource",
+      "description": "Private Python source code belonging to a submission, readable only by the owner or teachers/admins.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "code", "createdAt"]
+    },
+    "SeedSentinel": {
+      "title": "SeedSentinel",
+      "description": "Singleton sentinel document tracking initial TECH TONIC problem bank seeding.",
+      "type": "object",
+      "properties": {
+        "seeded": {
+          "type": "boolean"
+        },
+        "seededBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seededAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["seeded", "seededBy", "seededAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private user account records with PII (email) and authoritative role."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public non-PII member profiles and leaderboard stats."
+    },
+    "/problems/{problemId}": {
+      "schema": { "$ref": "#/entities/Problem" },
+      "description": "Python programming problems."
+    },
+    "/contests/{contestId}": {
+      "schema": { "$ref": "#/entities/Contest" },
+      "description": "Programming contests (ICPC / IOI)."
+    },
+    "/contests/{contestId}/participants/{participantId}": {
+      "schema": { "$ref": "#/entities/ContestParticipant" },
+      "description": "Contest participant registrations."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Submission metadata and judge results (no source code)."
+    },
+    "/submissions/{submissionId}/source/{docId}": {
+      "schema": { "$ref": "#/entities/SubmissionSource" },
+      "description": "Private Python source code for a submission."
+    },
+    "/meta/{docId}": {
+      "schema": { "$ref": "#/entities/SeedSentinel" },
+      "description": "Singleton sentinel document for one-time initial seeding."
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# Hardened Isolated Python Sandbox Image for Production Judge Workers
+# Run per-submission with:
+#   docker run --rm -i --network=none --read-only --cap-drop=ALL \
+#     --security-opt=no-new-privileges --pids-limit=32 --memory=256m \
+#     --cpus=1 --user=65534:65534 -v /tmp/job:/work:ro techtonic-python-sandbox
+FROM python:3.11-alpine
+
+RUN adduser -D -u 65534 sandboxuser || true
+
+WORKDIR /work
+USER 65534:65534
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+ENTRYPOINT ["python3", "-I"]

@@ -1,0 +1,451 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Global Hardened Primitives ===
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 2 && slug.size() <= 80 && slug.matches('^[a-z0-9\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'anhhoang.04072007@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
+    function isStaff() {
+      return isAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher'
+      );
+    }
+
+    // === Entity Validation Blueprints ===
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'handle', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'handle', 'role', 'avatarUrl', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 32 && data.handle.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.role in ['member', 'teacher', 'admin'] &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'handle', 'role', 'solvedCount',
+          'totalSubmissions', 'acSubmissions', 'totalScore', 'solvedProblemIds', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'handle', 'role', 'solvedCount',
+          'totalSubmissions', 'acSubmissions', 'totalScore', 'solvedProblemIds', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 32 && data.handle.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.role in ['member', 'teacher', 'admin'] &&
+        data.solvedCount is number && data.solvedCount >= 0 && data.solvedCount <= 10000 &&
+        data.totalSubmissions is number && data.totalSubmissions >= 0 && data.totalSubmissions <= 100000 &&
+        data.acSubmissions is number && data.acSubmissions >= 0 && data.acSubmissions <= 100000 &&
+        data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 1000000 &&
+        data.solvedProblemIds is list && data.solvedProblemIds.size() <= 200 &&
+        (data.solvedProblemIds.size() == 0 || data.solvedProblemIds[0] is string) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProblem(data) {
+      return data.keys().hasAll([
+          'id', 'slug', 'title', 'statementMd', 'difficulty', 'tags',
+          'timeLimitMs', 'memoryLimitMb', 'scoringMode', 'maxScore',
+          'sampleCases', 'starterCode', 'testCaseCount', 'isPublished',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'title', 'statementMd', 'difficulty', 'tags',
+          'timeLimitMs', 'memoryLimitMb', 'scoringMode', 'maxScore',
+          'sampleCases', 'starterCode', 'testCaseCount', 'isPublished',
+          'authorId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidSlug(data.slug) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.statementMd is string && data.statementMd.size() >= 10 && data.statementMd.size() <= 30000 &&
+        data.difficulty in ['easy', 'medium', 'hard'] &&
+        data.tags is list && data.tags.size() <= 10 &&
+        (data.tags.size() == 0 || data.tags[0] is string) &&
+        data.timeLimitMs is number && data.timeLimitMs >= 200 && data.timeLimitMs <= 10000 &&
+        data.memoryLimitMb is number && data.memoryLimitMb >= 32 && data.memoryLimitMb <= 1024 &&
+        data.scoringMode in ['all_or_nothing', 'weighted'] &&
+        data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 1000 &&
+        data.sampleCases is list && data.sampleCases.size() <= 5 &&
+        (data.sampleCases.size() == 0 || data.sampleCases[0] is map) &&
+        data.starterCode is string && data.starterCode.size() <= 5000 &&
+        data.testCaseCount is number && data.testCaseCount >= 0 && data.testCaseCount <= 100 &&
+        data.isPublished is bool &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContest(data) {
+      return data.keys().hasAll([
+          'id', 'slug', 'title', 'description', 'mode',
+          'startTime', 'endTime', 'problemRefs', 'isPublished',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'title', 'description', 'mode',
+          'startTime', 'endTime', 'problemRefs', 'isPublished',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidSlug(data.slug) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 160 &&
+        data.description is string && data.description.size() <= 5000 &&
+        data.mode in ['icpc', 'ioi'] &&
+        data.startTime is string && data.startTime.size() >= 10 && data.startTime.size() <= 40 &&
+        data.endTime is string && data.endTime.size() >= 10 && data.endTime.size() <= 40 &&
+        data.problemRefs is list && data.problemRefs.size() <= 26 &&
+        (data.problemRefs.size() == 0 || data.problemRefs[0] is map) &&
+        data.isPublished is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidParticipant(data) {
+      return data.keys().hasAll(['uid', 'contestId', 'handle', 'displayName', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'contestId', 'handle', 'displayName', 'joinedAt']) &&
+        isValidId(data.uid) &&
+        isValidId(data.contestId) &&
+        data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 32 && data.handle.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userHandle', 'userDisplayName', 'problemId', 'problemTitle',
+          'contestId', 'language', 'status', 'score', 'maxScore',
+          'execTimeMs', 'memoryKb', 'passedTests', 'totalTests',
+          'errorMessage', 'testResults', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userHandle', 'userDisplayName', 'problemId', 'problemTitle',
+          'contestId', 'language', 'status', 'score', 'maxScore',
+          'execTimeMs', 'memoryKb', 'passedTests', 'totalTests',
+          'errorMessage', 'testResults', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.userHandle is string && data.userHandle.size() >= 2 && data.userHandle.size() <= 32 &&
+        data.userDisplayName is string && data.userDisplayName.size() >= 1 && data.userDisplayName.size() <= 80 &&
+        isValidId(data.problemId) &&
+        data.problemTitle is string && data.problemTitle.size() >= 1 && data.problemTitle.size() <= 160 &&
+        data.contestId is string && data.contestId.size() <= 128 &&
+        data.language in ['python3'] &&
+        data.status in ['QUEUED', 'RUNNING', 'AC', 'WA', 'TLE', 'MLE', 'RE', 'CE'] &&
+        data.score is number && data.score >= 0 && data.score <= 1000 &&
+        data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 1000 &&
+        data.execTimeMs is number && data.execTimeMs >= 0 && data.execTimeMs <= 60000 &&
+        data.memoryKb is number && data.memoryKb >= 0 && data.memoryKb <= 2097152 &&
+        data.passedTests is number && data.passedTests >= 0 && data.passedTests <= 100 &&
+        data.totalTests is number && data.totalTests >= 0 && data.totalTests <= 100 &&
+        data.errorMessage is string && data.errorMessage.size() <= 2000 &&
+        data.testResults is list && data.testResults.size() <= 50 &&
+        (data.testResults.size() == 0 || data.testResults[0] is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSubmissionSource(data) {
+      return data.keys().hasAll(['userId', 'code', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'code', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 65536 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSeedSentinel(data) {
+      return data.keys().hasAll(['seeded', 'seededBy', 'seededAt']) &&
+        data.keys().hasOnly(['seeded', 'seededBy', 'seededAt']) &&
+        data.seeded == true &&
+        isValidId(data.seededBy) &&
+        data.seededAt is timestamp;
+    }
+
+    // === Collection Rules ===
+
+    // 1. Private User Accounts (PII isolated to owner or staff)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isStaff());
+      allow list: if isStaff();
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserPrivate(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().role == 'member' ||
+          (isBootstrappedAdmin() && incoming().role == 'admin')
+        );
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserPrivate(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'avatarUrl', 'updatedAt'])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'handle', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 2. Public Profiles & Global Leaderboard (Zero PII)
+    match /publicProfiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if resource.data.uid is string;
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidPublicProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().solvedCount == 0 &&
+        incoming().totalSubmissions == 0 &&
+        incoming().acSubmissions == 0 &&
+        incoming().totalScore == 0 &&
+        incoming().solvedProblemIds.size() == 0 &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().role == 'member' ||
+          (isBootstrappedAdmin() && incoming().role == 'admin')
+        );
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidPublicProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'handle', 'solvedCount', 'totalSubmissions',
+              'acSubmissions', 'totalScore', 'solvedProblemIds', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'handle', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 3. Problems
+    match /problems/{problemId} {
+      allow get: if isValidId(problemId) && (resource.data.isPublished == true || isStaff());
+      allow list: if resource.data.isPublished == true || isStaff();
+
+      allow create: if isVerified() &&
+        isValidId(problemId) &&
+        isValidProblem(incoming()) &&
+        incoming().id == problemId &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isStaff();
+
+      allow update: if isVerified() &&
+        isValidId(problemId) &&
+        isValidProblem(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug', 'title', 'statementMd', 'difficulty', 'tags',
+          'timeLimitMs', 'memoryLimitMb', 'scoringMode', 'maxScore',
+          'sampleCases', 'starterCode', 'testCaseCount', 'isPublished', 'updatedAt'
+        ]) &&
+        isStaff();
+
+      allow delete: if isStaff() && isValidId(problemId);
+    }
+
+    // 4. Contests & Participants
+    match /contests/{contestId} {
+      allow get: if isValidId(contestId) && (resource.data.isPublished == true || isStaff());
+      allow list: if resource.data.isPublished == true || isStaff();
+
+      allow create: if isVerified() &&
+        isValidId(contestId) &&
+        isValidContest(incoming()) &&
+        incoming().id == contestId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isStaff();
+
+      allow update: if isVerified() &&
+        isValidId(contestId) &&
+        isValidContest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'slug', 'title', 'description', 'mode', 'startTime', 'endTime',
+          'problemRefs', 'isPublished', 'updatedAt'
+        ]) &&
+        isStaff();
+
+      allow delete: if isStaff() && isValidId(contestId);
+
+      match /participants/{participantId} {
+        allow get: if isValidId(contestId) && isValidId(participantId) && resource.data.contestId == contestId;
+        allow list: if resource.data.contestId == contestId;
+
+        allow create: if isVerified() &&
+          isValidId(contestId) &&
+          isValidId(participantId) &&
+          isOwner(participantId) &&
+          isValidParticipant(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().contestId == contestId &&
+          incoming().joinedAt == request.time &&
+          exists(/databases/$(database)/documents/contests/$(contestId)) &&
+          get(/databases/$(database)/documents/contests/$(contestId)).data.isPublished == true;
+
+        allow delete: if isValidId(contestId) && isValidId(participantId) && (isOwner(participantId) || isStaff());
+      }
+    }
+
+    // 5. Submissions (Non-PII verdict metadata) & Private Source Code subcollection
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (isSignedIn() || resource.data.status != 'QUEUED');
+      allow list: if resource.data.userId is string;
+
+      allow create: if isVerified() &&
+        isValidId(submissionId) &&
+        isValidSubmission(incoming()) &&
+        incoming().id == submissionId &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/problems/$(incoming().problemId));
+
+      allow update: if isVerified() &&
+        isValidId(submissionId) &&
+        isValidSubmission(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().problemId == existing().problemId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isOwner(existing().userId) &&
+            existing().status in ['QUEUED', 'RUNNING'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'score', 'maxScore', 'execTimeMs', 'memoryKb',
+              'passedTests', 'totalTests', 'errorMessage', 'testResults'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'score', 'maxScore', 'execTimeMs', 'memoryKb',
+              'passedTests', 'totalTests', 'errorMessage', 'testResults'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(submissionId);
+
+      // Private Source Code: strictly owner or staff
+      match /source/{docId} {
+        allow get: if isValidId(submissionId) && docId == 'code' && (isOwner(resource.data.userId) || isStaff());
+        allow list: if false;
+
+        allow create: if isVerified() &&
+          isValidId(submissionId) &&
+          docId == 'code' &&
+          isValidSubmissionSource(incoming()) &&
+          incoming().userId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/submissions/$(submissionId)) &&
+          get(/databases/$(database)/documents/submissions/$(submissionId)).data.userId == request.auth.uid;
+
+        allow delete: if isAdmin() && isValidId(submissionId) && docId == 'code';
+      }
+    }
+
+    // 6. One-time seed sentinel
+    match /meta/{docId} {
+      allow get: if isValidId(docId) && docId == 'seed';
+      allow create: if isVerified() &&
+        isValidId(docId) &&
+        docId == 'seed' &&
+        isValidSeedSentinel(incoming()) &&
+        incoming().seededBy == request.auth.uid &&
+        incoming().seededAt == request.time &&
+        isStaff();
+    }
+  }
+}
