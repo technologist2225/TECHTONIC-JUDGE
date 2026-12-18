@@ -1,5 +1,14 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  GoogleAuthProvider,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -10,9 +19,55 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'anhhoang.04072007@gmail.com';
+const USERNAME_DOMAIN = 'member.techtonic.club';
+
+export function normalizeAccountEmail(identifier: string): string {
+  const clean = identifier.trim().toLowerCase();
+  if (!clean) {
+    throw new Error('Vui lòng nhập tên đăng nhập hoặc email.');
+  }
+  if (clean.includes('@')) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      throw new Error('Địa chỉ email không hợp lệ.');
+    }
+    return clean;
+  }
+  if (!/^[a-z0-9._-]{3,32}$/.test(clean)) {
+    throw new Error('Tên đăng nhập dài 3–32 ký tự, chỉ gồm chữ không dấu, số, dấu chấm, gạch ngang hoặc gạch dưới.');
+  }
+  return `${clean}@${USERNAME_DOMAIN}`;
+}
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
 export const logOut = () => signOut(auth);
+
+export async function signInWithAccount(identifier: string, password: string) {
+  const email = normalizeAccountEmail(identifier);
+  if (!password || password.length < 6) {
+    throw new Error('Mật khẩu phải có ít nhất 6 ký tự.');
+  }
+  return signInWithEmailAndPassword(auth, email, password);
+}
+
+export async function registerWithAccount(displayName: string, identifier: string, password: string) {
+  const cleanName = displayName.trim().slice(0, 80);
+  if (cleanName.length < 2) {
+    throw new Error('Vui lòng nhập họ tên hiển thị (tối thiểu 2 ký tự).');
+  }
+  const email = normalizeAccountEmail(identifier);
+  if (!password || password.length < 6) {
+    throw new Error('Mật khẩu phải có ít nhất 6 ký tự.');
+  }
+  const cred = await createUserWithEmailAndPassword(auth, email, password);
+  await updateProfile(cred.user, { displayName: cleanName });
+  await cred.user.reload();
+  return cred;
+}
+
+export async function requestEmailVerification() {
+  if (!auth.currentUser) throw new Error('Chưa đăng nhập.');
+  await sendEmailVerification(auth.currentUser);
+}
 
 export function formatFirebaseAuthError(error: unknown): {
   code: string;
@@ -32,10 +87,49 @@ export function formatFirebaseAuthError(error: unknown): {
   if (code === 'auth/cancelled-popup-request' || rawMessage.includes('cancelled-popup-request')) {
     return { code, message: 'Yêu cầu đăng nhập trước đó đã bị hủy. Vui lòng thử lại.', silent: true };
   }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return {
+      code,
+      message: 'Tên đăng nhập/email hoặc mật khẩu chưa chính xác. Vui lòng kiểm tra lại.',
+      silent: false,
+    };
+  }
+  if (code === 'auth/email-already-in-use') {
+    return {
+      code,
+      message: 'Tên đăng nhập hoặc email này đã được đăng ký. Hãy chuyển sang tab Đăng nhập.',
+      silent: false,
+    };
+  }
+  if (code === 'auth/weak-password') {
+    return {
+      code,
+      message: 'Mật khẩu quá yếu. Vui lòng dùng ít nhất 6 ký tự.',
+      silent: false,
+    };
+  }
+  if (code === 'auth/invalid-email') {
+    return {
+      code,
+      message: 'Tên đăng nhập hoặc địa chỉ email không đúng định dạng.',
+      silent: false,
+    };
+  }
+  if (code === 'auth/too-many-requests') {
+    return {
+      code,
+      message: 'Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.',
+      silent: false,
+    };
+  }
   if (code === 'auth/unauthorized-domain' || rawMessage.includes('unauthorized-domain')) {
     return {
       code: 'auth/unauthorized-domain',
-      message: `Tên miền "${host}" chưa được cấp phép đăng nhập Google trong Firebase Console. Hãy vào Firebase Console → Authentication → Settings → Authorized domains và thêm "${host}".`,
+      message: `Tên miền "${host}" chưa được cấp phép đăng nhập Google. Bạn có thể đăng nhập trực tiếp bằng Tài khoản & Mật khẩu ở ngay phía trên, hoặc thêm "${host}" vào Firebase Console → Authentication → Settings → Authorized domains.`,
       silent: false,
     };
   }
@@ -43,7 +137,7 @@ export function formatFirebaseAuthError(error: unknown): {
     return {
       code: 'auth/popup-blocked',
       message:
-        'Trình duyệt đang chặn cửa sổ bật lên (popup) đăng nhập Google. Vui lòng cho phép popup cho trang web này rồi nhấn đăng nhập lại.',
+        'Trình duyệt đang chặn cửa sổ popup Google. Hãy dùng đăng nhập bằng Tài khoản & Mật khẩu phía trên hoặc cho phép popup.',
       silent: false,
     };
   }
@@ -51,14 +145,14 @@ export function formatFirebaseAuthError(error: unknown): {
     return {
       code: 'auth/operation-not-allowed',
       message:
-        'Phương thức đăng nhập Google chưa được bật trong Firebase Authentication. Vui lòng bật Google Sign-In trong Firebase Console.',
+        'Phương thức đăng nhập này chưa được bật trong Firebase Authentication. Vui lòng bật trong Firebase Console → Authentication → Sign-in method.',
       silent: false,
     };
   }
   if (code === 'auth/network-request-failed' || rawMessage.includes('network-request-failed')) {
     return {
       code: 'auth/network-request-failed',
-      message: 'Lỗi kết nối mạng tới máy chủ xác thực Google. Vui lòng kiểm tra Internet và thử lại.',
+      message: 'Lỗi kết nối mạng tới máy chủ xác thực. Vui lòng kiểm tra Internet và thử lại.',
       silent: false,
     };
   }
@@ -66,7 +160,7 @@ export function formatFirebaseAuthError(error: unknown): {
     return {
       code: 'auth/web-storage-unsupported',
       message:
-        'Trình duyệt đang chặn cookie/lưu trữ bên thứ ba (thường gặp ở chế độ ẩn danh hoặc iframe). Hãy mở trang web ở tab trình duyệt riêng và thử lại.',
+        'Trình duyệt đang chặn lưu trữ phiên đăng nhập. Hãy mở trang ở tab trình duyệt bình thường và thử lại.',
       silent: false,
     };
   }
@@ -80,7 +174,7 @@ export function formatFirebaseAuthError(error: unknown): {
 
   return {
     code,
-    message: rawMessage || 'Không thể đăng nhập bằng Google. Vui lòng thử lại.',
+    message: rawMessage || 'Không thể đăng nhập. Vui lòng thử lại.',
     silent: false,
   };
 }

@@ -130,7 +130,7 @@ export function AdminPage({ onDataChanged }: AdminPageProps) {
       scoringMode: 'all_or_nothing',
       maxScore: 100,
       sampleCases: [{ input: '', output: '' }],
-      starterCode: `import sys\n\ndef solve():\n    pass\n\nsolve()\n`,
+      starterCode: '',
       testCaseCount: 1,
       isPublished: true,
       authorId: firebaseUser?.uid || 'admin',

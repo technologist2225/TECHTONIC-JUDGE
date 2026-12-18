@@ -117,11 +117,11 @@ async function startServer() {
   const allowedOrigins = (process.env.CORS_ORIGIN || '')
     .split(',')
     .map((o) => o.trim())
-    .filter(Boolean);
+    .filter((o) => o.length > 0 && o !== '*');
   if (allowedOrigins.length > 0) {
     app.use((req, res, next) => {
       const origin = req.headers.origin;
-      if (origin && (allowedOrigins.includes('*') || allowedOrigins.includes(origin))) {
+      if (origin && allowedOrigins.includes(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');

@@ -49,25 +49,30 @@ export function ProblemWorkspacePage({
 }: ProblemWorkspaceProps) {
   const { firebaseUser, publicProfile, theme, liveJobs, notify, refreshProfile } = useApp();
 
-  const draftKey = `tt-draft:${problem.id}`;
+  const isContestMode = Boolean(contestContext);
+  const initialTemplate = isContestMode ? '' : problem.starterCode || '';
+  const draftKey = isContestMode
+    ? `tt-draft:contest:${contestContext!.id}:${problem.id}`
+    : `tt-draft:${problem.id}`;
+
   const [code, setCode] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(draftKey);
-      if (saved && saved.trim().length > 0) return saved;
+      if (saved !== null) return saved;
     } catch {
       // Ignore storage error
     }
-    return problem.starterCode || '# Viết code Python 3 tại đây\n';
+    return initialTemplate;
   });
 
   useEffect(() => {
     try {
       const saved = localStorage.getItem(draftKey);
-      setCode(saved && saved.trim().length > 0 ? saved : problem.starterCode || '# Viết code Python 3 tại đây\n');
+      setCode(saved !== null ? saved : initialTemplate);
     } catch {
-      setCode(problem.starterCode || '# Viết code Python 3 tại đây\n');
+      setCode(initialTemplate);
     }
-  }, [draftKey, problem.starterCode]);
+  }, [draftKey, initialTemplate]);
 
   const handleCodeChange = (val: string) => {
     setCode(val);
@@ -477,11 +482,11 @@ export function ProblemWorkspacePage({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => handleCodeChange(problem.starterCode || '')}
+                  onClick={() => handleCodeChange(initialTemplate)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-[#4A608A] dark:text-[#93ACD6] hover:text-[#0A1F44] dark:hover:text-white hover:bg-white dark:hover:bg-[#0D1B3E] transition-colors cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Mã mẫu</span>
+                  <span>{isContestMode || !problem.starterCode ? 'Xóa code' : 'Mã mẫu'}</span>
                 </button>
                 <button
                   type="button"

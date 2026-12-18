@@ -396,23 +396,7 @@ Gồm nhiều dòng, mỗi dòng là một chuỗi dữ liệu. Kết thúc bở
           explanation: 'Chuỗi "abc123" chứa cả chữ cái và chữ số nên không thuộc L1 hay L2.',
         },
       ],
-      starterCode: `L = []
-while True:
-    try:
-        s = input()
-    except EOFError:
-        break
-    if s == "":
-        break
-    L.append(s)
-
-L1 = []
-L2 = []
-# Duyệt L để phân loại vào L1 (chỉ chữ cái) và L2 (chỉ chữ số)
-
-print(L1)
-print(L2)
-`,
+      starterCode: '',
     },
     testCases: [
       {
@@ -507,12 +491,7 @@ Một dòng duy nhất là chuỗi tình trạng BMI (\`Gay\`, \`Binh thuong\`, 
         { input: '49\n1.65', output: 'Gay', explanation: 'BMI = 49 / 1.65² ≈ 18.00 < 18.5' },
         { input: '80\n1.5', output: 'Beo phi', explanation: 'BMI = 80 / 1.5² ≈ 35.56 > 29.9' },
       ],
-      starterCode: `weight = float(input())
-height = float(input())
-
-bmi = weight / (height ** 2)
-# Phân loại tình trạng BMI và in kết quả
-`,
+      starterCode: '',
     },
     testCases: [
       { ordinal: 1, input: '49\n1.65\n', expectedOutput: 'Gay\n', weight: 10, isSample: true },
@@ -558,10 +537,7 @@ Một dòng duy nhất chứa chuỗi ký tự.
           explanation: 'Chuỗi "education" có mỗi nguyên âm a, e, i, o, u xuất hiện đúng 1 lần.',
         },
       ],
-      starterCode: `s = input().lower()
-vowels = ['a', 'e', 'i', 'o', 'u']
-# Đếm và in số lần xuất hiện của từng nguyên âm trên từng dòng
-`,
+      starterCode: '',
     },
     testCases: [
       { ordinal: 1, input: 'Education\n', expectedOutput: '1\n1\n1\n1\n1\n', weight: 10, isSample: true },
@@ -612,21 +588,7 @@ In Dictionary \`D\` bằng lệnh \`print(D)\`.`,
           explanation: 'Tên "An" đã có trong D nên cộng thêm 50 thành 150.',
         },
       ],
-      starterCode: `D = {}
-while True:
-    line = input().strip()
-    if line == "":
-        break
-    name, amount = line.split()
-    D[name] = int(amount)
-
-extra = input().strip().split()
-if len(extra) == 2:
-    extra_name, extra_amount = extra[0], int(extra[1])
-    # Nếu extra_name đã tồn tại trong D thì cộng thêm extra_amount
-
-print(D)
-`,
+      starterCode: '',
     },
     testCases: [
       {
@@ -721,20 +683,7 @@ Một số nguyên duy nhất là tổng số lượng số nguyên tố trong d
           explanation: 'Các số nguyên tố trong dãy là 2, 7, 11 (tổng cộng 3 số).',
         },
       ],
-      starterCode: `def is_prime(x: int) -> bool:
-    if x < 2:
-        return False
-    # Kiểm tra số nguyên tố
-    return True
-
-n = int(input())
-count = 0
-for _ in range(n):
-    num = int(input())
-    if is_prime(num):
-        count += 1
-print(count)
-`,
+      starterCode: '',
     },
     testCases: [
       { ordinal: 1, input: '5\n2\n4\n7\n9\n11\n', expectedOutput: '3\n', weight: 10, isSample: true },

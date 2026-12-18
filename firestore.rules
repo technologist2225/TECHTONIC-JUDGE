@@ -42,7 +42,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isBootstrappedAdmin() || (
-        isVerified() &&
+        isSignedIn() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
       );
@@ -50,7 +50,7 @@ service cloud.firestore {
 
     function isStaff() {
       return isAdmin() || (
-        isVerified() &&
+        isSignedIn() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher'
       );
@@ -220,7 +220,7 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isOwner(userId) || isStaff());
       allow list: if isStaff();
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(userId) &&
         isOwner(userId) &&
         isValidUserPrivate(incoming()) &&
@@ -233,7 +233,7 @@ service cloud.firestore {
           (isBootstrappedAdmin() && incoming().role == 'admin')
         );
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidId(userId) &&
         isValidUserPrivate(incoming()) &&
         incoming().uid == existing().uid &&
@@ -260,7 +260,7 @@ service cloud.firestore {
       allow get: if isValidId(userId);
       allow list: if resource.data.solvedCount >= 0;
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(userId) &&
         isOwner(userId) &&
         isValidPublicProfile(incoming()) &&
@@ -276,7 +276,7 @@ service cloud.firestore {
           (isBootstrappedAdmin() && incoming().role == 'admin')
         );
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidId(userId) &&
         isValidPublicProfile(incoming()) &&
         incoming().uid == existing().uid &&
@@ -304,7 +304,7 @@ service cloud.firestore {
       allow get: if isValidId(problemId) && (resource.data.isPublished == true || isStaff());
       allow list: if resource.data.isPublished == true || isStaff();
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(problemId) &&
         isValidProblem(incoming()) &&
         incoming().id == problemId &&
@@ -313,7 +313,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isStaff();
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidId(problemId) &&
         isValidProblem(incoming()) &&
         incoming().id == existing().id &&
@@ -335,7 +335,7 @@ service cloud.firestore {
       allow get: if isValidId(contestId) && (resource.data.isPublished == true || isStaff());
       allow list: if resource.data.isPublished == true || isStaff();
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(contestId) &&
         isValidContest(incoming()) &&
         incoming().id == contestId &&
@@ -344,7 +344,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isStaff();
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidId(contestId) &&
         isValidContest(incoming()) &&
         incoming().id == existing().id &&
@@ -363,7 +363,7 @@ service cloud.firestore {
         allow get: if isValidId(contestId) && isValidId(participantId) && resource.data.contestId == contestId;
         allow list: if resource.data.contestId == contestId;
 
-        allow create: if isVerified() &&
+        allow create: if isSignedIn() &&
           isValidId(contestId) &&
           isValidId(participantId) &&
           isOwner(participantId) &&
@@ -383,7 +383,7 @@ service cloud.firestore {
       allow get: if isValidId(submissionId) && (isSignedIn() || resource.data.status != 'QUEUED');
       allow list: if resource.data.language == 'python3' || (isSignedIn() && resource.data.userId == request.auth.uid) || isStaff();
 
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(submissionId) &&
         isValidSubmission(incoming()) &&
         incoming().id == submissionId &&
@@ -391,7 +391,7 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/problems/$(incoming().problemId));
 
-      allow update: if isVerified() &&
+      allow update: if isSignedIn() &&
         isValidId(submissionId) &&
         isValidSubmission(incoming()) &&
         incoming().id == existing().id &&
@@ -423,7 +423,7 @@ service cloud.firestore {
         allow get: if isValidId(submissionId) && docId == 'code' && (isOwner(resource.data.userId) || isStaff());
         allow list: if false;
 
-        allow create: if isVerified() &&
+        allow create: if isSignedIn() &&
           isValidId(submissionId) &&
           docId == 'code' &&
           isValidSubmissionSource(incoming()) &&
@@ -439,7 +439,7 @@ service cloud.firestore {
     // 6. One-time seed sentinel
     match /meta/{docId} {
       allow get: if isValidId(docId) && docId == 'seed';
-      allow create: if isVerified() &&
+      allow create: if isSignedIn() &&
         isValidId(docId) &&
         docId == 'seed' &&
         isValidSeedSentinel(incoming()) &&

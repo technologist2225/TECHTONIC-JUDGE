@@ -1,6 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { auth, formatFirebaseAuthError, logOut, signInWithGoogle } from '../lib/firebase.ts';
+import {
+  auth,
+  formatFirebaseAuthError,
+  logOut,
+  registerWithAccount,
+  signInWithAccount,
+  signInWithGoogle,
+} from '../lib/firebase.ts';
 import { seedInitialBankIfNeeded, syncUserProfile } from '../lib/firestoreService.ts';
 import type { JudgeProgressEvent, PublicProfile, UserPrivate } from '../types/judge.ts';
 
@@ -25,6 +32,8 @@ interface AppContextValue {
   theme: ThemeMode;
   toggleTheme: () => void;
   signIn: () => Promise<boolean>;
+  signInWithPassword: (identifier: string, password: string) => Promise<boolean>;
+  registerWithPassword: (displayName: string, identifier: string, password: string) => Promise<boolean>;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   liveJobs: Record<string, JudgeProgressEvent>;
@@ -172,6 +181,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [loadUser, notify]);
 
+  const signInWithPassword = useCallback(
+    async (identifier: string, password: string): Promise<boolean> => {
+      setAuthError(null);
+      try {
+        const cred = await signInWithAccount(identifier, password);
+        const ok = await loadUser(cred.user);
+        if (ok) {
+          notify('Đăng nhập tài khoản TechTonic thành công!', 'success');
+          return true;
+        }
+        notify('Đã xác thực tài khoản nhưng chưa đồng bộ được hồ sơ. Vui lòng nhấn "Thử lại".', 'error');
+        return false;
+      } catch (err) {
+        const formatted = formatFirebaseAuthError(err);
+        if (!formatted.silent) {
+          setAuthError(formatted.message);
+          notify(formatted.message, 'error');
+        }
+        return false;
+      }
+    },
+    [loadUser, notify],
+  );
+
+  const registerWithPassword = useCallback(
+    async (displayName: string, identifier: string, password: string): Promise<boolean> => {
+      setAuthError(null);
+      try {
+        const cred = await registerWithAccount(displayName, identifier, password);
+        const ok = await loadUser(cred.user);
+        if (ok) {
+          notify('Đăng ký tài khoản TechTonic thành công!', 'success');
+          return true;
+        }
+        notify('Đã tạo tài khoản nhưng chưa đồng bộ được hồ sơ. Vui lòng nhấn "Thử lại".', 'error');
+        return false;
+      } catch (err) {
+        const formatted = formatFirebaseAuthError(err);
+        if (!formatted.silent) {
+          setAuthError(formatted.message);
+          notify(formatted.message, 'error');
+        }
+        return false;
+      }
+    },
+    [loadUser, notify],
+  );
+
   const signOutUser = useCallback(async () => {
     setAuthError(null);
     await logOut();
@@ -262,6 +319,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         theme,
         toggleTheme,
         signIn,
+        signInWithPassword,
+        registerWithPassword,
         signOutUser,
         refreshProfile,
         liveJobs,
