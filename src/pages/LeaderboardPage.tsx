@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Award, RefreshCw } from 'lucide-react';
+import { useApp } from '../contexts/AppContext.tsx';
 import { listLeaderboard } from '../lib/firestoreService.ts';
 import type { PublicProfile } from '../types/judge.ts';
 
 export function LeaderboardPage() {
+  const { publicProfile } = useApp();
   const [rows, setRows] = useState<PublicProfile[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -11,7 +13,21 @@ export function LeaderboardPage() {
     setLoading(true);
     try {
       const data = await listLeaderboard();
-      setRows(data);
+      const map = new Map<string, PublicProfile>();
+      for (const row of data) {
+        map.set(row.uid, row);
+      }
+      if (publicProfile.totalSubmissions > 0 && !map.has(publicProfile.uid)) {
+        map.set(publicProfile.uid, publicProfile);
+      }
+      const merged = Array.from(map.values()).sort((a, b) => {
+        if (b.solvedCount !== a.solvedCount) return b.solvedCount - a.solvedCount;
+        if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+        const rateA = a.totalSubmissions ? a.acSubmissions / a.totalSubmissions : 0;
+        const rateB = b.totalSubmissions ? b.acSubmissions / b.totalSubmissions : 0;
+        return rateB - rateA;
+      });
+      setRows(merged);
     } catch (err) {
       console.error('Failed to load leaderboard:', err);
     } finally {
@@ -21,7 +37,7 @@ export function LeaderboardPage() {
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [publicProfile]);
 
   return (
     <div className="max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
@@ -52,7 +68,7 @@ export function LeaderboardPage() {
           <div className="p-12 text-center space-y-2">
             <Award className="w-8 h-8 mx-auto text-[#4A608A]/50" />
             <p className="text-sm text-[#4A608A] dark:text-[#93ACD6]">
-              Chưa có thành viên nào trên bảng xếp hạng. Hãy đăng nhập và giải bài đầu tiên!
+              Chưa có thành viên nào trên bảng xếp hạng. Hãy chọn bài tập và nộp bài đầu tiên!
             </p>
           </div>
         ) : (

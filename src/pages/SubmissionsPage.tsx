@@ -3,10 +3,11 @@ import { Code2, RefreshCw, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { VerdictBadge } from '../components/TechTonicBrand.tsx';
 import { getSubmissionSourceCode, listSubmissions } from '../lib/firestoreService.ts';
+import { getLocalSubmissionCode, listLocalSubmissions } from '../lib/localJudgeStore.ts';
 import type { Submission, Verdict } from '../types/judge.ts';
 
 export function SubmissionsPage() {
-  const { firebaseUser, isStaff } = useApp();
+  const { firebaseUser, publicProfile, isStaff } = useApp();
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [loading, setLoading] = useState(true);
   const [onlyMine, setOnlyMine] = useState(false);
@@ -19,11 +20,21 @@ export function SubmissionsPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const rows = await listSubmissions({
-        userId: onlyMine && firebaseUser ? firebaseUser.uid : undefined,
+      const localRows = listLocalSubmissions({
+        userId: onlyMine ? publicProfile.uid : undefined,
         limitCount: 80,
       });
-      setSubmissions(rows);
+      const remoteRows = await listSubmissions({
+        userId: onlyMine ? publicProfile.uid : undefined,
+        limitCount: 80,
+      });
+      const mergedMap = new Map<string, Submission>();
+      for (const row of [...localRows, ...remoteRows]) {
+        if (!mergedMap.has(row.id)) mergedMap.set(row.id, row);
+      }
+      setSubmissions(
+        Array.from(mergedMap.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)),
+      );
     } catch (err) {
       console.error('Failed to load submissions:', err);
     } finally {
@@ -33,7 +44,7 @@ export function SubmissionsPage() {
 
   useEffect(() => {
     void loadData();
-  }, [onlyMine, firebaseUser]);
+  }, [onlyMine, publicProfile.uid]);
 
   const filtered = useMemo(() => {
     return submissions.filter((s) => (statusFilter === 'ALL' ? true : s.status === statusFilter));
@@ -42,6 +53,13 @@ export function SubmissionsPage() {
   const openDetail = async (sub: Submission) => {
     setSelected(sub);
     setSourceCode(null);
+
+    const localCode = getLocalSubmissionCode(sub.id);
+    if (localCode !== null) {
+      setSourceCode(localCode);
+      return;
+    }
+
     const canViewCode = Boolean(firebaseUser && (firebaseUser.uid === sub.userId || isStaff));
     if (canViewCode) {
       setLoadingCode(true);
@@ -69,32 +87,30 @@ export function SubmissionsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {firebaseUser && (
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B]">
-              <button
-                type="button"
-                onClick={() => setOnlyMine(false)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                  !onlyMine
-                    ? 'bg-[#0033DD] text-white'
-                    : 'text-[#4A608A] dark:text-[#93ACD6]'
-                }`}
-              >
-                Toàn hệ thống
-              </button>
-              <button
-                type="button"
-                onClick={() => setOnlyMine(true)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                  onlyMine
-                    ? 'bg-[#0033DD] text-white'
-                    : 'text-[#4A608A] dark:text-[#93ACD6]'
-                }`}
-              >
-                Bài nộp của tôi
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#0D1B3E] border border-[#D5E2F8] dark:border-[#1F356B]">
+            <button
+              type="button"
+              onClick={() => setOnlyMine(false)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                !onlyMine
+                  ? 'bg-[#0033DD] text-white'
+                  : 'text-[#4A608A] dark:text-[#93ACD6]'
+              }`}
+            >
+              Toàn hệ thống
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyMine(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                onlyMine
+                  ? 'bg-[#0033DD] text-white'
+                  : 'text-[#4A608A] dark:text-[#93ACD6]'
+              }`}
+            >
+              Bài nộp của tôi
+            </button>
+          </div>
 
           <select
             value={statusFilter}

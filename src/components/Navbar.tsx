@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { LogOut, Menu, Moon, Sun, User, X } from 'lucide-react';
+import { Menu, Moon, Sun, User, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { TechTonicLogo } from './TechTonicBrand.tsx';
 
@@ -12,8 +12,7 @@ export type NavRoute =
   | 'submissions'
   | 'leaderboard'
   | 'profile'
-  | 'admin'
-  | 'auth';
+  | 'admin';
 
 interface NavbarProps {
   currentRoute: NavRoute;
@@ -21,7 +20,7 @@ interface NavbarProps {
 }
 
 export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
-  const { firebaseUser, userPrivate, isStaff, theme, toggleTheme, signOutUser } = useApp();
+  const { publicProfile, isStaff, theme, toggleTheme } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const navItems: { id: NavRoute; label: string }[] = [
@@ -71,7 +70,7 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
           })}
         </nav>
 
-        {/* Zone 3: Primary Account Action + Theme Switch */}
+        {/* Zone 3: Student Profile Name + Theme Switch (No login required) */}
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
@@ -83,37 +82,15 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          {firebaseUser ? (
-            <div className="hidden sm:flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleNav(userPrivate ? 'profile' : 'auth')}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/12 hover:bg-[#00BFFF] hover:text-[#0A1F44] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <User className="w-4 h-4 shrink-0" />
-                <span className="max-w-[120px] truncate">
-                  {userPrivate?.handle || firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Tài khoản'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void signOutUser()}
-                aria-label="Đăng xuất"
-                title="Đăng xuất"
-                className="w-9 h-9 rounded-xl inline-flex items-center justify-center text-white/80 hover:text-white hover:bg-white/12 transition-colors cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => handleNav('auth')}
-              className="hidden sm:inline-flex items-center px-4 py-2 rounded-xl bg-white text-[#0033DD] hover:bg-[#00BFFF] hover:text-[#0A1F44] text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
-            >
-              Đăng nhập
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => handleNav('profile')}
+            title="Hồ sơ & đổi tên hiển thị"
+            className="hidden sm:inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/12 hover:bg-[#00BFFF] hover:text-[#0A1F44] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <User className="w-4 h-4 shrink-0" />
+            <span className="max-w-[140px] truncate">{publicProfile.displayName}</span>
+          </button>
 
           {/* Mobile Hamburger */}
           <button
@@ -144,36 +121,14 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
               {item.label}
             </button>
           ))}
-          <div className="pt-2 border-t border-white/15 flex items-center justify-between gap-2">
-            {firebaseUser ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => handleNav(userPrivate ? 'profile' : 'auth')}
-                  className="flex-1 px-3.5 py-2.5 rounded-xl bg-white/12 text-white text-sm font-semibold text-left truncate"
-                >
-                  Hồ sơ: {userPrivate?.handle || firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Tài khoản'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileOpen(false);
-                    void signOutUser();
-                  }}
-                  className="px-3.5 py-2.5 rounded-xl bg-white/10 text-white text-sm font-semibold"
-                >
-                  Đăng xuất
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleNav('auth')}
-                className="w-full py-2.5 rounded-xl bg-white text-[#0033DD] font-bold text-sm"
-              >
-                Đăng nhập thành viên CLB
-              </button>
-            )}
+          <div className="pt-2 border-t border-white/15">
+            <button
+              type="button"
+              onClick={() => handleNav('profile')}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white/12 text-white text-sm font-semibold text-left truncate"
+            >
+              Hồ sơ thí sinh: {publicProfile.displayName}
+            </button>
           </div>
         </div>
       )}

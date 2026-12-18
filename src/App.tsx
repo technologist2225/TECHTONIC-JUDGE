@@ -11,7 +11,7 @@ import { HomePage } from './pages/HomePage.tsx';
 import { LeaderboardPage } from './pages/LeaderboardPage.tsx';
 import { ProblemWorkspacePage } from './pages/ProblemWorkspacePage.tsx';
 import { ProblemsPage } from './pages/ProblemsPage.tsx';
-import { AuthPage, ProfilePage } from './pages/ProfileAndAuthPages.tsx';
+import { ProfilePage } from './pages/ProfileAndAuthPages.tsx';
 import { SubmissionsPage } from './pages/SubmissionsPage.tsx';
 import type { Contest, Problem } from './types/judge.ts';
 
@@ -141,7 +141,6 @@ function JudgeShell() {
                 navigate('problems');
               }
             }}
-            onRequireLogin={() => navigate('auth')}
           />
         )}
 
@@ -159,7 +158,6 @@ function JudgeShell() {
             allProblems={problems}
             onBack={() => navigate('contests')}
             onOpenContestProblem={(p, c) => openProblem(p, c)}
-            onRequireLogin={() => navigate('auth')}
           />
         )}
 
@@ -170,8 +168,6 @@ function JudgeShell() {
         {route === 'profile' && <ProfilePage />}
 
         {route === 'admin' && <AdminPage onDataChanged={() => void fetchCatalog()} />}
-
-        {route === 'auth' && <AuthPage onDone={() => navigate('problems')} />}
       </main>
 
       <Footer onNavigate={navigate} />

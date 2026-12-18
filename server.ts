@@ -18,10 +18,24 @@ import type { JudgeProgressEvent, ScoringMode, TestCase } from './src/types/judg
 const PORT = Number(process.env.PORT) || 3000;
 const BOOTSTRAPPED_ADMIN_EMAIL = 'anhhoang.04072007@gmail.com';
 
+const envProjectId = (
+  process.env.FIREBASE_PROJECT_ID ||
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  ''
+).trim();
+const envDatabaseId = (
+  process.env.FIREBASE_DATABASE_ID ||
+  process.env.VITE_FIREBASE_DATABASE_ID ||
+  ''
+).trim();
+const FIREBASE_PROJECT_ID = envProjectId || firebaseConfig.projectId;
+const FIREBASE_DATABASE_ID =
+  envDatabaseId || (envProjectId ? '(default)' : firebaseConfig.firestoreDatabaseId || '(default)');
+
 // Initialize Firebase Admin solely for cryptographic ID token verification (zero IAM needed)
 const adminApp = getApps().length
   ? getApp()
-  : initializeApp({ projectId: firebaseConfig.projectId });
+  : initializeApp({ projectId: FIREBASE_PROJECT_ID });
 const adminAuth = getAuth(adminApp);
 
 interface AuthedRequest extends Request {
@@ -83,9 +97,9 @@ async function requireStaff(req: AuthedRequest, res: Response, next: NextFunctio
   }
 
   try {
-    const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+    const dbId = encodeURIComponent(FIREBASE_DATABASE_ID);
     const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      firebaseConfig.projectId,
+      FIREBASE_PROJECT_ID,
     )}/databases/${dbId}/documents/users/${encodeURIComponent(user.uid)}`;
 
     const docRes = await fetch(docUrl, {
@@ -203,13 +217,13 @@ async function startServer() {
     }
   });
 
-  // Official submission judging through the async worker queue
-  app.post('/api/judge/submit', requireAuth, async (req: AuthedRequest, res) => {
-    const uid = req.user!.uid;
-    const limit = rateLimiter.check(`submit:${uid}`, 10, 60_000);
+  // Official submission judging through the async worker queue (open without mandatory login)
+  app.post('/api/judge/submit', verifyTokenOptional, async (req: AuthedRequest, res) => {
+    const actorId = req.user?.uid || req.ip || 'guest';
+    const limit = rateLimiter.check(`submit:${actorId}`, 15, 60_000);
     if (!limit.allowed) {
       res.status(429).json({
-        error: `Giới hạn nộp bài: tối đa 10 lần/phút. Vui lòng đợi ${limit.retryAfterSec} giây.`,
+        error: `Giới hạn nộp bài: tối đa 15 lần/phút. Vui lòng đợi ${limit.retryAfterSec} giây.`,
       });
       return;
     }
@@ -257,7 +271,7 @@ async function startServer() {
       const result = await judgeQueue.enqueue({
         jobId,
         submissionId: safeSubId,
-        userId: uid,
+        userId: actorId,
         code,
         testCases,
         timeLimitMs: safeTime,

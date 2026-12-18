@@ -1,14 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import {
-  auth,
-  formatFirebaseAuthError,
-  logOut,
-  registerWithAccount,
-  signInWithAccount,
-  signInWithGoogle,
-} from '../lib/firebase.ts';
+import { auth } from '../lib/firebase.ts';
 import { seedInitialBankIfNeeded, syncUserProfile } from '../lib/firestoreService.ts';
+import { getOrCreateGuestProfile, updateGuestProfile } from '../lib/localJudgeStore.ts';
 import type { JudgeProgressEvent, PublicProfile, UserPrivate } from '../types/judge.ts';
 
 export type ThemeMode = 'light' | 'dark';
@@ -21,20 +15,15 @@ export interface ToastItem {
 
 interface AppContextValue {
   authReady: boolean;
-  profileSyncing: boolean;
-  authError: string | null;
-  clearAuthError: () => void;
   firebaseUser: FirebaseUser | null;
   userPrivate: UserPrivate | null;
-  publicProfile: PublicProfile | null;
+  publicProfile: PublicProfile;
   isStaff: boolean;
   isAdmin: boolean;
   theme: ThemeMode;
   toggleTheme: () => void;
-  signIn: () => Promise<boolean>;
-  signInWithPassword: (identifier: string, password: string) => Promise<boolean>;
-  registerWithPassword: (displayName: string, identifier: string, password: string) => Promise<boolean>;
-  signOutUser: () => Promise<void>;
+  updateLocalProfile: (displayName: string, handle?: string) => PublicProfile;
+  syncLocalProfile: (profile: PublicProfile) => void;
   refreshProfile: () => Promise<void>;
   liveJobs: Record<string, JudgeProgressEvent>;
   toasts: ToastItem[];
@@ -46,17 +35,14 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [authReady, setAuthReady] = useState(false);
-  const [profileSyncing, setProfileSyncing] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(true);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [userPrivate, setUserPrivate] = useState<UserPrivate | null>(null);
-  const [publicProfile, setPublicProfile] = useState<PublicProfile | null>(null);
+  const [remoteProfile, setRemoteProfile] = useState<PublicProfile | null>(null);
+  const [guestProfile, setGuestProfile] = useState<PublicProfile>(() => getOrCreateGuestProfile());
   const [liveJobs, setLiveJobs] = useState<Record<string, JudgeProgressEvent>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [catalogVersion, setCatalogVersion] = useState(0);
-
-  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -98,142 +84,61 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const loadUser = useCallback(async (fbUser: FirebaseUser | null): Promise<boolean> => {
+  const loadRemoteUser = useCallback(async (fbUser: FirebaseUser | null) => {
     setFirebaseUser(fbUser);
     if (!fbUser) {
       setUserPrivate(null);
-      setPublicProfile(null);
-      setProfileSyncing(false);
+      setRemoteProfile(null);
       setAuthReady(true);
-      return false;
+      return;
     }
-
-    setProfileSyncing(true);
-    setAuthError(null);
-    let lastError: unknown = null;
-
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        if (attempt > 0) {
-          await new Promise((r) => setTimeout(r, 600));
-          await fbUser.getIdToken(true);
+    try {
+      const synced = await syncUserProfile(fbUser);
+      setUserPrivate(synced.userPrivate);
+      setRemoteProfile(synced.publicProfile);
+      if (synced.userPrivate.role === 'admin' || synced.userPrivate.role === 'teacher') {
+        const seeded = await seedInitialBankIfNeeded(fbUser.uid);
+        if (seeded) {
+          setCatalogVersion((v) => v + 1);
         }
-        const synced = await syncUserProfile(fbUser);
-        setUserPrivate(synced.userPrivate);
-        setPublicProfile(synced.publicProfile);
-        setAuthError(null);
-        if (synced.userPrivate.role === 'admin' || synced.userPrivate.role === 'teacher') {
-          const seeded = await seedInitialBankIfNeeded(fbUser.uid);
-          if (seeded) {
-            setCatalogVersion((v) => v + 1);
-          }
-        }
-        setProfileSyncing(false);
-        setAuthReady(true);
-        return true;
-      } catch (err) {
-        lastError = err;
-        console.error(`Failed to sync profile (attempt ${attempt + 1}):`, err);
       }
+    } catch {
+      // Gracefully stay in local guest mode if Firebase is unavailable
+      setUserPrivate(null);
+      setRemoteProfile(null);
+    } finally {
+      setAuthReady(true);
     }
-
-    const formatted = formatFirebaseAuthError(lastError);
-    setAuthError(formatted.message);
-    setProfileSyncing(false);
-    setAuthReady(true);
-    return false;
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      void loadUser(u);
-    });
-    return unsub;
-  }, [loadUser]);
+    try {
+      const unsub = onAuthStateChanged(auth, (u) => {
+        void loadRemoteUser(u);
+      });
+      return unsub;
+    } catch {
+      setAuthReady(true);
+      return undefined;
+    }
+  }, [loadRemoteUser]);
+
+  const updateLocalProfile = useCallback((displayName: string, handle?: string): PublicProfile => {
+    const next = updateGuestProfile(displayName, handle);
+    setGuestProfile(next);
+    return next;
+  }, []);
+
+  const syncLocalProfile = useCallback((profile: PublicProfile) => {
+    setGuestProfile(profile);
+  }, []);
 
   const refreshProfile = useCallback(async () => {
+    setGuestProfile(getOrCreateGuestProfile());
     if (auth.currentUser) {
-      const ok = await loadUser(auth.currentUser);
-      if (ok) {
-        notify('Đã đồng bộ hồ sơ thành viên TechTonic!', 'success');
-      }
+      await loadRemoteUser(auth.currentUser);
     }
-  }, [loadUser, notify]);
-
-  const signIn = useCallback(async (): Promise<boolean> => {
-    setAuthError(null);
-    try {
-      const cred = await signInWithGoogle();
-      const ok = await loadUser(cred.user);
-      if (ok) {
-        notify('Đăng nhập tài khoản TechTonic thành công!', 'success');
-        return true;
-      }
-      notify('Đã xác thực Google nhưng chưa đồng bộ được hồ sơ. Vui lòng nhấn "Thử lại".', 'error');
-      return false;
-    } catch (err) {
-      const formatted = formatFirebaseAuthError(err);
-      if (!formatted.silent) {
-        setAuthError(formatted.message);
-        notify(`Đăng nhập thất bại: ${formatted.message}`, 'error');
-      }
-      return false;
-    }
-  }, [loadUser, notify]);
-
-  const signInWithPassword = useCallback(
-    async (identifier: string, password: string): Promise<boolean> => {
-      setAuthError(null);
-      try {
-        const cred = await signInWithAccount(identifier, password);
-        const ok = await loadUser(cred.user);
-        if (ok) {
-          notify('Đăng nhập tài khoản TechTonic thành công!', 'success');
-          return true;
-        }
-        notify('Đã xác thực tài khoản nhưng chưa đồng bộ được hồ sơ. Vui lòng nhấn "Thử lại".', 'error');
-        return false;
-      } catch (err) {
-        const formatted = formatFirebaseAuthError(err);
-        if (!formatted.silent) {
-          setAuthError(formatted.message);
-          notify(formatted.message, 'error');
-        }
-        return false;
-      }
-    },
-    [loadUser, notify],
-  );
-
-  const registerWithPassword = useCallback(
-    async (displayName: string, identifier: string, password: string): Promise<boolean> => {
-      setAuthError(null);
-      try {
-        const cred = await registerWithAccount(displayName, identifier, password);
-        const ok = await loadUser(cred.user);
-        if (ok) {
-          notify('Đăng ký tài khoản TechTonic thành công!', 'success');
-          return true;
-        }
-        notify('Đã tạo tài khoản nhưng chưa đồng bộ được hồ sơ. Vui lòng nhấn "Thử lại".', 'error');
-        return false;
-      } catch (err) {
-        const formatted = formatFirebaseAuthError(err);
-        if (!formatted.silent) {
-          setAuthError(formatted.message);
-          notify(formatted.message, 'error');
-        }
-        return false;
-      }
-    },
-    [loadUser, notify],
-  );
-
-  const signOutUser = useCallback(async () => {
-    setAuthError(null);
-    await logOut();
-    notify('Đã đăng xuất khỏi TechTonic Judge.', 'info');
-  }, [notify]);
+  }, [loadRemoteUser]);
 
   // Real-time WebSocket connection for live Judge Queue updates
   const wsRef = useRef<WebSocket | null>(null);
@@ -285,7 +190,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ws.onclose = () => {
         if (closed) return;
         failedAttempts += 1;
-        // On serverless deployments (e.g. Vercel without external Judge Engine), stop retrying after 2 failed attempts
         if (!openedOnce && failedAttempts >= 2) {
           return;
         }
@@ -301,6 +205,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const publicProfile = remoteProfile || guestProfile;
   const isAdmin = userPrivate?.role === 'admin';
   const isStaff = userPrivate?.role === 'admin' || userPrivate?.role === 'teacher';
 
@@ -308,9 +213,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     <AppContext.Provider
       value={{
         authReady,
-        profileSyncing,
-        authError,
-        clearAuthError,
         firebaseUser,
         userPrivate,
         publicProfile,
@@ -318,10 +220,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isAdmin,
         theme,
         toggleTheme,
-        signIn,
-        signInWithPassword,
-        registerWithPassword,
-        signOutUser,
+        updateLocalProfile,
+        syncLocalProfile,
         refreshProfile,
         liveJobs,
         toasts,

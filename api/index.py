@@ -1,5 +1,5 @@
 """
-TECH TONIC Judge — Vercel Python Serverless API
+TechTonic Judge — Vercel Python Serverless API
 Implements /api/health, /api/run, /api/judge/submit, and /api/admin/problems/:id/test-cases
 using pure Python 3 standard library (zero pip dependencies required on Vercel).
 """
@@ -55,6 +55,23 @@ TMP_VAULT_PATH = "/tmp/tt_judge_testcases.json"
 
 
 def _load_firebase_config() -> dict:
+    env_api_key = (
+        os.environ.get("FIREBASE_API_KEY") or os.environ.get("VITE_FIREBASE_API_KEY") or ""
+    ).strip()
+    env_project_id = (
+        os.environ.get("FIREBASE_PROJECT_ID") or os.environ.get("VITE_FIREBASE_PROJECT_ID") or ""
+    ).strip()
+    env_db_id = (
+        os.environ.get("FIREBASE_DATABASE_ID") or os.environ.get("VITE_FIREBASE_DATABASE_ID") or ""
+    ).strip()
+
+    if env_api_key and env_project_id:
+        return {
+            "apiKey": env_api_key,
+            "projectId": env_project_id,
+            "firestoreDatabaseId": env_db_id or "(default)",
+        }
+
     for candidate in (
         os.path.join(ROOT_DIR, "firebase-applet-config.json"),
         os.path.join(os.getcwd(), "firebase-applet-config.json"),
@@ -62,10 +79,11 @@ def _load_firebase_config() -> dict:
         if os.path.exists(candidate):
             with open(candidate, "r", encoding="utf-8") as fh:
                 return json.load(fh)
+
     return {
-        "apiKey": os.environ.get("FIREBASE_API_KEY", ""),
-        "projectId": os.environ.get("FIREBASE_PROJECT_ID", ""),
-        "firestoreDatabaseId": os.environ.get("FIREBASE_DATABASE_ID", "(default)"),
+        "apiKey": env_api_key,
+        "projectId": env_project_id,
+        "firestoreDatabaseId": env_db_id or "(default)",
     }
 
 
@@ -499,11 +517,11 @@ def judge_submission(
             first_fail_msg = msg
 
         results.append({
-            "index": i + 1,
+            "ordinal": i + 1,
             "status": verdict,
             "execTimeMs": run_res["execTimeMs"],
             "memoryKb": run_res["memoryKb"],
-            "points": tc_max_points if verdict == "AC" else 0,
+            "pointsEarned": tc_max_points if verdict == "AC" else 0,
             "maxPoints": tc_max_points,
             "message": msg[:200],
         })
@@ -670,12 +688,6 @@ class handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/judge/submit":
-            token = self._extract_bearer()
-            user = verify_firebase_id_token(token)
-            if not user:
-                self._send_json(401, {"error": "Vui lòng đăng nhập để nộp bài chấm tự động."})
-                return
-
             problem_id = body.get("problemId")
             code = body.get("code")
             if not isinstance(problem_id, str) or not re.match(r"^[a-zA-Z0-9_-]{1,128}$", problem_id):

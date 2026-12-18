@@ -9,6 +9,11 @@ import {
   listContestParticipants,
   listSubmissions,
 } from '../lib/firestoreService.ts';
+import {
+  joinLocalContest,
+  listLocalContestParticipants,
+  listLocalSubmissions,
+} from '../lib/localJudgeStore.ts';
 import type { Contest, ContestParticipant, Problem, Submission } from '../types/judge.ts';
 
 function getContestPhase(contest: Contest, nowMs: number): 'upcoming' | 'running' | 'ended' {
@@ -189,7 +194,6 @@ interface ContestDetailPageProps {
   allProblems: Problem[];
   onBack: () => void;
   onOpenContestProblem: (problem: Problem, contest: Contest) => void;
-  onRequireLogin: () => void;
 }
 
 export function ContestDetailPage({
@@ -197,7 +201,6 @@ export function ContestDetailPage({
   allProblems,
   onBack,
   onOpenContestProblem,
-  onRequireLogin,
 }: ContestDetailPageProps) {
   const { firebaseUser, publicProfile, isStaff, notify } = useApp();
   const [tab, setTab] = useState<'problems' | 'standings' | 'submissions'>('problems');
@@ -215,12 +218,27 @@ export function ContestDetailPage({
   const loadContestData = async () => {
     setLoadingData(true);
     try {
-      const [parts, subs] = await Promise.all([
+      const localParts = listLocalContestParticipants(contest.id);
+      const localSubs = listLocalSubmissions({ contestId: contest.id, limitCount: 200 });
+      const [remoteParts, remoteSubs] = await Promise.all([
         listContestParticipants(contest.id),
         listSubmissions({ contestId: contest.id, limitCount: 200 }),
       ]);
-      setParticipants(parts);
-      setSubmissions(subs);
+
+      const partMap = new Map<string, ContestParticipant>();
+      for (const p of [...localParts, ...remoteParts]) {
+        if (!partMap.has(p.uid)) partMap.set(p.uid, p);
+      }
+
+      const subMap = new Map<string, Submission>();
+      for (const s of [...localSubs, ...remoteSubs]) {
+        if (!subMap.has(s.id)) subMap.set(s.id, s);
+      }
+
+      setParticipants(Array.from(partMap.values()));
+      setSubmissions(
+        Array.from(subMap.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)),
+      );
     } catch (err) {
       console.error('Error loading contest data:', err);
     } finally {
@@ -233,7 +251,7 @@ export function ContestDetailPage({
   }, [contest.id]);
 
   const phase = getContestPhase(contest, nowMs);
-  const isJoined = Boolean(firebaseUser && participants.some((p) => p.uid === firebaseUser.uid));
+  const isJoined = participants.some((p) => p.uid === publicProfile.uid);
 
   const problemMap = useMemo(() => {
     const map = new Map<string, Problem>();
@@ -247,18 +265,25 @@ export function ContestDetailPage({
   );
 
   const handleJoin = async () => {
-    if (!firebaseUser || !publicProfile) {
-      onRequireLogin();
-      return;
-    }
     setJoining(true);
     try {
-      await joinContest(contest.id, {
-        uid: firebaseUser.uid,
+      joinLocalContest(contest.id, {
+        uid: publicProfile.uid,
         handle: publicProfile.handle,
         displayName: publicProfile.displayName,
       });
-      notify(`Bạn đã đăng ký tham gia "${contest.title}"!`, 'success');
+      if (firebaseUser) {
+        try {
+          await joinContest(contest.id, {
+            uid: firebaseUser.uid,
+            handle: publicProfile.handle,
+            displayName: publicProfile.displayName,
+          });
+        } catch {
+          // Saved locally even if Firestore is unavailable
+        }
+      }
+      notify(`Bạn đã tham gia "${contest.title}"!`, 'success');
       await loadContestData();
     } catch {
       notify('Không thể đăng ký kỳ thi. Vui lòng thử lại.', 'error');
@@ -309,7 +334,7 @@ export function ContestDetailPage({
           <span>Tất cả kỳ thi</span>
         </button>
 
-        {isStaff && (
+        {(isStaff || standings.length > 0) && (
           <button
             type="button"
             onClick={handleExportCsv}

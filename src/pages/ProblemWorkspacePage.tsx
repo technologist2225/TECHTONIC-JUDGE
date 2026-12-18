@@ -22,6 +22,10 @@ import {
   listSubmissions,
   persistSubmissionAndUpdateStats,
 } from '../lib/firestoreService.ts';
+import {
+  listLocalSubmissions,
+  recordLocalSubmission,
+} from '../lib/localJudgeStore.ts';
 import type {
   Contest,
   Problem,
@@ -36,7 +40,6 @@ interface ProblemWorkspaceProps {
   problem: Problem;
   contestContext?: Contest | null;
   onBack: () => void;
-  onRequireLogin: () => void;
   onSubmissionComplete?: () => void;
 }
 
@@ -44,10 +47,10 @@ export function ProblemWorkspacePage({
   problem,
   contestContext,
   onBack,
-  onRequireLogin,
   onSubmissionComplete,
 }: ProblemWorkspaceProps) {
-  const { firebaseUser, publicProfile, theme, liveJobs, notify, refreshProfile } = useApp();
+  const { firebaseUser, publicProfile, theme, liveJobs, notify, syncLocalProfile, refreshProfile } =
+    useApp();
 
   const isContestMode = Boolean(contestContext);
   const initialTemplate = isContestMode ? '' : problem.starterCode || '';
@@ -116,15 +119,28 @@ export function ProblemWorkspacePage({
   }, [problem.id, problem.sampleCases]);
 
   const loadMyHistory = async () => {
-    if (!firebaseUser) return;
     setLoadingHistory(true);
     try {
-      const subs = await listSubmissions({
+      const localSubs = listLocalSubmissions({
         problemId: problem.id,
-        userId: firebaseUser.uid,
-        limitCount: 25,
+        limitCount: 30,
       });
-      setMyHistory(subs);
+      let remoteSubs: Submission[] = [];
+      if (firebaseUser) {
+        remoteSubs = await listSubmissions({
+          problemId: problem.id,
+          userId: firebaseUser.uid,
+          limitCount: 25,
+        });
+      }
+      const mergedMap = new Map<string, Submission>();
+      for (const s of [...localSubs, ...remoteSubs]) {
+        if (!mergedMap.has(s.id)) mergedMap.set(s.id, s);
+      }
+      const merged = Array.from(mergedMap.values()).sort(
+        (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0),
+      );
+      setMyHistory(merged);
     } catch (err) {
       console.error('Failed to load problem submission history:', err);
     } finally {
@@ -133,7 +149,7 @@ export function ProblemWorkspacePage({
   };
 
   useEffect(() => {
-    if (leftTab === 'history' && firebaseUser) {
+    if (leftTab === 'history') {
       void loadMyHistory();
     }
   }, [leftTab, firebaseUser, problem.id]);
@@ -182,11 +198,6 @@ export function ProblemWorkspacePage({
   };
 
   const handleSubmit = async () => {
-    if (!firebaseUser || !publicProfile) {
-      notify('Vui lòng đăng nhập tài khoản CLB để nộp bài chấm điểm.', 'info');
-      onRequireLogin();
-      return;
-    }
     if (!code.trim()) {
       notify('Mã nguồn đang trống.', 'error');
       return;
@@ -218,6 +229,19 @@ export function ProblemWorkspacePage({
         return;
       }
 
+      const rawTests = Array.isArray(data.testResults) ? data.testResults : [];
+      const normalizedTests: TestCaseResult[] = rawTests.map(
+        (tr: Record<string, unknown>, idx: number) => ({
+          ordinal: Number(tr.ordinal ?? tr.index ?? idx + 1),
+          status: (tr.status as Verdict) || 'WA',
+          execTimeMs: Number(tr.execTimeMs) || 0,
+          memoryKb: Number(tr.memoryKb) || 0,
+          pointsEarned: Number(tr.pointsEarned ?? tr.points ?? 0),
+          maxPoints: Number(tr.maxPoints) || 0,
+          message: typeof tr.message === 'string' ? tr.message : '',
+        }),
+      );
+
       const verdict = {
         status: data.status as Verdict,
         score: Number(data.score) || 0,
@@ -227,12 +251,13 @@ export function ProblemWorkspacePage({
         passedTests: Number(data.passedTests) || 0,
         totalTests: Number(data.totalTests) || 0,
         errorMessage: String(data.errorMessage || ''),
-        testResults: (data.testResults || []) as TestCaseResult[],
+        testResults: normalizedTests,
       };
 
       setLatestJudge(verdict);
 
-      await persistSubmissionAndUpdateStats({
+      // Persist immediately in browser local storage so submission history & stats work with zero login
+      const { profile: updatedGuest } = recordLocalSubmission({
         submissionId,
         user: publicProfile,
         problem,
@@ -240,8 +265,25 @@ export function ProblemWorkspacePage({
         code,
         verdict,
       });
+      syncLocalProfile(updatedGuest);
 
-      await refreshProfile();
+      // Optional background sync to Firestore if signed in
+      if (firebaseUser) {
+        try {
+          await persistSubmissionAndUpdateStats({
+            submissionId,
+            user: publicProfile,
+            problem,
+            contestId: contestContext?.id || '',
+            code,
+            verdict,
+          });
+          await refreshProfile();
+        } catch (syncErr) {
+          console.warn('Firestore sync skipped (saved locally):', syncErr);
+        }
+      }
+
       onSubmissionComplete?.();
       if (leftTab === 'history') {
         void loadMyHistory();
@@ -254,7 +296,7 @@ export function ProblemWorkspacePage({
       }
     } catch (err) {
       console.error('Submit error:', err);
-      notify('Đã xảy ra lỗi khi lưu kết quả bài nộp.', 'error');
+      notify('Không thể kết nối tới máy chấm bài. Vui lòng thử lại.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -408,19 +450,6 @@ export function ProblemWorkspacePage({
                   </div>
                 )}
               </>
-            ) : !firebaseUser ? (
-              <div className="py-10 text-center space-y-3">
-                <p className="text-sm text-[#4A608A] dark:text-[#93ACD6]">
-                  Đăng nhập để xem lịch sử nộp bài của bạn cho bài tập này.
-                </p>
-                <button
-                  type="button"
-                  onClick={onRequireLogin}
-                  className="px-4 py-2 rounded-xl bg-[#0033DD] text-white text-xs font-bold cursor-pointer"
-                >
-                  Đăng nhập ngay
-                </button>
-              </div>
             ) : loadingHistory ? (
               <div className="py-8 text-center text-sm text-[#4A608A]">Đang tải lịch sử...</div>
             ) : myHistory.length === 0 ? (

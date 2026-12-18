@@ -281,7 +281,11 @@ export async function listProblems(includeUnpublished = false): Promise<Problem[
       .map((d) => d.data() as Problem)
       .sort((a, b) => a.id.localeCompare(b.id));
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'problems');
+    console.warn('Using built-in seed problems (Firestore unavailable):', error);
+    return SEED_PROBLEMS.map((b) => ({
+      ...b.problem,
+      authorId: 'tech-tonic',
+    }));
   }
 }
 
@@ -353,7 +357,11 @@ export async function listContests(includeUnpublished = false): Promise<Contest[
     }
     return loaded;
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'contests');
+    console.warn('Using built-in seed contests (Firestore unavailable):', error);
+    return buildSeedContests().map((c) => ({
+      ...c,
+      createdBy: 'tech-tonic',
+    }));
   }
 }
 
@@ -427,7 +435,8 @@ export async function listContestParticipants(contestId: string): Promise<Contes
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as ContestParticipant);
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, `contests/${contestId}/participants`);
+    console.warn('Could not fetch Firestore contest participants:', error);
+    return [];
   }
 }
 
@@ -542,7 +551,8 @@ export async function listSubmissions(filters?: {
       })
       .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'submissions');
+    console.warn('Could not fetch Firestore submissions:', error);
+    return [];
   }
 }
 
@@ -551,8 +561,8 @@ export async function getSubmissionSourceCode(submissionId: string): Promise<str
     const snap = await getDoc(doc(db, 'submissions', submissionId, 'source', 'code'));
     if (!snap.exists()) return null;
     return String(snap.data().code || '');
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `submissions/${submissionId}/source/code`);
+  } catch {
+    return null;
   }
 }
 
@@ -575,7 +585,8 @@ export async function listLeaderboard(): Promise<PublicProfile[]> {
         return rateB - rateA;
       });
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'publicProfiles');
+    console.warn('Could not fetch Firestore leaderboard:', error);
+    return [];
   }
 }
 

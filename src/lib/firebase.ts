@@ -10,10 +10,40 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import defaultFirebaseConfig from '../../firebase-applet-config.json';
+
+function readViteEnv(key: string): string {
+  const value = (import.meta.env as Record<string, string | undefined>)[key];
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function resolveFirebaseConfig() {
+  const envApiKey = readViteEnv('VITE_FIREBASE_API_KEY');
+  const envProjectId = readViteEnv('VITE_FIREBASE_PROJECT_ID');
+
+  if (envApiKey && envProjectId) {
+    return {
+      apiKey: envApiKey,
+      authDomain: readViteEnv('VITE_FIREBASE_AUTH_DOMAIN') || `${envProjectId}.firebaseapp.com`,
+      projectId: envProjectId,
+      storageBucket:
+        readViteEnv('VITE_FIREBASE_STORAGE_BUCKET') || `${envProjectId}.firebasestorage.app`,
+      messagingSenderId: readViteEnv('VITE_FIREBASE_MESSAGING_SENDER_ID'),
+      appId: readViteEnv('VITE_FIREBASE_APP_ID'),
+      firestoreDatabaseId: readViteEnv('VITE_FIREBASE_DATABASE_ID') || '(default)',
+    };
+  }
+
+  return defaultFirebaseConfig;
+}
+
+const firebaseConfig = resolveFirebaseConfig();
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db =
+  firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -164,6 +194,18 @@ export function formatFirebaseAuthError(error: unknown): {
       silent: false,
     };
   }
+  if (
+    code === 'auth/invalid-api-key' ||
+    code === 'auth/configuration-not-found' ||
+    rawMessage.includes('api-key-not-valid')
+  ) {
+    return {
+      code: code || 'auth/invalid-api-key',
+      message:
+        'Cấu hình Firebase chưa hợp lệ. Hãy kiểm tra lại các biến môi trường VITE_FIREBASE_* trên Vercel (Settings → Environment Variables) rồi Redeploy.',
+      silent: false,
+    };
+  }
   if (rawMessage.toLowerCase().includes('permission') || code === 'permission-denied') {
     return {
       code: 'permission-denied',
@@ -186,12 +228,16 @@ export const JUDGE_API_BASE = (
   .replace(/\/+$/, '');
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  await auth.authStateReady();
-  const user = auth.currentUser;
   const headers = new Headers(init.headers);
-  if (user) {
-    const token = await user.getIdToken();
-    headers.set('Authorization', `Bearer ${token}`);
+  try {
+    await auth.authStateReady();
+    const user = auth.currentUser;
+    if (user) {
+      const token = await user.getIdToken();
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  } catch {
+    // Continue without Authorization header when unauthenticated
   }
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
