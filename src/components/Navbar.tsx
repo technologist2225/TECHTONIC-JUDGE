@@ -83,15 +83,17 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          {firebaseUser && userPrivate ? (
+          {firebaseUser ? (
             <div className="hidden sm:flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => handleNav('profile')}
+                onClick={() => handleNav(userPrivate ? 'profile' : 'auth')}
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/12 hover:bg-[#00BFFF] hover:text-[#0A1F44] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <User className="w-4 h-4 shrink-0" />
-                <span className="max-w-[120px] truncate">{userPrivate.handle}</span>
+                <span className="max-w-[120px] truncate">
+                  {userPrivate?.handle || firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Tài khoản'}
+                </span>
               </button>
               <button
                 type="button"
@@ -143,14 +145,14 @@ export function Navbar({ currentRoute, onNavigate }: NavbarProps) {
             </button>
           ))}
           <div className="pt-2 border-t border-white/15 flex items-center justify-between gap-2">
-            {firebaseUser && userPrivate ? (
+            {firebaseUser ? (
               <>
                 <button
                   type="button"
-                  onClick={() => handleNav('profile')}
+                  onClick={() => handleNav(userPrivate ? 'profile' : 'auth')}
                   className="flex-1 px-3.5 py-2.5 rounded-xl bg-white/12 text-white text-sm font-semibold text-left truncate"
                 >
-                  Hồ sơ: {userPrivate.handle}
+                  Hồ sơ: {userPrivate?.handle || firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Tài khoản'}
                 </button>
                 <button
                   type="button"

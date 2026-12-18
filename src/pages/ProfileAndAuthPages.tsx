@@ -1,22 +1,44 @@
 import { useEffect, useState } from 'react';
-import { LogIn, Save } from 'lucide-react';
+import { AlertTriangle, LogIn, LogOut, RefreshCw, Save } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { TechTonicLogo, TechTonicWaves, VerdictBadge } from '../components/TechTonicBrand.tsx';
 import { listSubmissions, updateMyProfile } from '../lib/firestoreService.ts';
 import type { Submission } from '../types/judge.ts';
 
 export function AuthPage({ onDone }: { onDone: () => void }) {
-  const { firebaseUser, signIn } = useApp();
+  const {
+    firebaseUser,
+    userPrivate,
+    profileSyncing,
+    authError,
+    clearAuthError,
+    signIn,
+    signOutUser,
+    refreshProfile,
+  } = useApp();
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (firebaseUser) onDone();
-  }, [firebaseUser, onDone]);
+    if (firebaseUser && userPrivate) {
+      onDone();
+    }
+  }, [firebaseUser, userPrivate, onDone]);
 
   const handleLogin = async () => {
     setBusy(true);
+    clearAuthError();
     try {
       await signIn();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetrySync = async () => {
+    setBusy(true);
+    clearAuthError();
+    try {
+      await refreshProfile();
     } finally {
       setBusy(false);
     }
@@ -37,15 +59,52 @@ export function AuthPage({ onDone }: { onDone: () => void }) {
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleLogin()}
-          className="w-full py-3 px-5 rounded-xl bg-[#0033DD] hover:bg-[#0066E6] text-white font-display font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-md disabled:opacity-60"
-        >
-          <LogIn className="w-4 h-4" />
-          <span>{busy ? 'Đang kết nối...' : 'Tiếp tục với Google'}</span>
-        </button>
+        {authError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-[#FEE2E2] dark:bg-[#7F1D1D]/40 border border-[#FCA5A5] dark:border-[#DC2626]/50 p-3.5 text-xs text-[#991B1B] dark:text-[#FCA5A5] flex items-start gap-2.5 leading-relaxed"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{authError}</span>
+          </div>
+        )}
+
+        {firebaseUser && !userPrivate ? (
+          <div className="space-y-3">
+            <div className="text-xs text-center text-[#4A608A] dark:text-[#93ACD6]">
+              Đã xác thực Google ({firebaseUser.email || 'tài khoản của bạn'}).{' '}
+              {profileSyncing ? 'Đang đồng bộ hồ sơ...' : 'Chưa đồng bộ được hồ sơ CLB.'}
+            </div>
+            <button
+              type="button"
+              disabled={busy || profileSyncing}
+              onClick={() => void handleRetrySync()}
+              className="w-full py-3 px-5 rounded-xl bg-[#0033DD] hover:bg-[#0066E6] text-white font-display font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-md disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${busy || profileSyncing ? 'animate-spin' : ''}`} />
+              <span>{busy || profileSyncing ? 'Đang đồng bộ hồ sơ...' : 'Thử đồng bộ lại hồ sơ'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void signOutUser()}
+              className="w-full py-2.5 px-4 rounded-xl bg-[#EAF2FF] dark:bg-[#132550] text-[#0A1F44] dark:text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Đăng xuất để chọn tài khoản khác</span>
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={busy || profileSyncing}
+            onClick={() => void handleLogin()}
+            className="w-full py-3 px-5 rounded-xl bg-[#0033DD] hover:bg-[#0066E6] text-white font-display font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-md disabled:opacity-60"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>{busy || profileSyncing ? 'Đang kết nối...' : 'Tiếp tục với Google'}</span>
+          </button>
+        )}
 
         <p className="text-[11px] text-center text-[#4A608A] dark:text-[#93ACD6]">
           Thành viên mới tự động đăng ký với vai trò Thành viên CLB. Ban quản trị có thể nâng cấp

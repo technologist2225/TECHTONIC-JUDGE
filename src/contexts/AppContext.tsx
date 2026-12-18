@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { auth, logOut, signInWithGoogle } from '../lib/firebase.ts';
+import { auth, formatFirebaseAuthError, logOut, signInWithGoogle } from '../lib/firebase.ts';
 import { seedInitialBankIfNeeded, syncUserProfile } from '../lib/firestoreService.ts';
 import type { JudgeProgressEvent, PublicProfile, UserPrivate } from '../types/judge.ts';
 
@@ -14,6 +14,9 @@ export interface ToastItem {
 
 interface AppContextValue {
   authReady: boolean;
+  profileSyncing: boolean;
+  authError: string | null;
+  clearAuthError: () => void;
   firebaseUser: FirebaseUser | null;
   userPrivate: UserPrivate | null;
   publicProfile: PublicProfile | null;
@@ -21,7 +24,7 @@ interface AppContextValue {
   isAdmin: boolean;
   theme: ThemeMode;
   toggleTheme: () => void;
-  signIn: () => Promise<void>;
+  signIn: () => Promise<boolean>;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   liveJobs: Record<string, JudgeProgressEvent>;
@@ -35,12 +38,16 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
+  const [profileSyncing, setProfileSyncing] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [userPrivate, setUserPrivate] = useState<UserPrivate | null>(null);
   const [publicProfile, setPublicProfile] = useState<PublicProfile | null>(null);
   const [liveJobs, setLiveJobs] = useState<Record<string, JudgeProgressEvent>>({});
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [catalogVersion, setCatalogVersion] = useState(0);
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -82,29 +89,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const loadUser = useCallback(async (fbUser: FirebaseUser | null) => {
+  const loadUser = useCallback(async (fbUser: FirebaseUser | null): Promise<boolean> => {
     setFirebaseUser(fbUser);
     if (!fbUser) {
       setUserPrivate(null);
       setPublicProfile(null);
+      setProfileSyncing(false);
       setAuthReady(true);
-      return;
+      return false;
     }
-    try {
-      const synced = await syncUserProfile(fbUser);
-      setUserPrivate(synced.userPrivate);
-      setPublicProfile(synced.publicProfile);
-      if (synced.userPrivate.role === 'admin' || synced.userPrivate.role === 'teacher') {
-        const seeded = await seedInitialBankIfNeeded(fbUser.uid);
-        if (seeded) {
-          setCatalogVersion((v) => v + 1);
+
+    setProfileSyncing(true);
+    setAuthError(null);
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 600));
+          await fbUser.getIdToken(true);
         }
+        const synced = await syncUserProfile(fbUser);
+        setUserPrivate(synced.userPrivate);
+        setPublicProfile(synced.publicProfile);
+        setAuthError(null);
+        if (synced.userPrivate.role === 'admin' || synced.userPrivate.role === 'teacher') {
+          const seeded = await seedInitialBankIfNeeded(fbUser.uid);
+          if (seeded) {
+            setCatalogVersion((v) => v + 1);
+          }
+        }
+        setProfileSyncing(false);
+        setAuthReady(true);
+        return true;
+      } catch (err) {
+        lastError = err;
+        console.error(`Failed to sync profile (attempt ${attempt + 1}):`, err);
       }
-    } catch (err) {
-      console.error('Failed to sync profile:', err);
-    } finally {
-      setAuthReady(true);
     }
+
+    const formatted = formatFirebaseAuthError(lastError);
+    setAuthError(formatted.message);
+    setProfileSyncing(false);
+    setAuthReady(true);
+    return false;
   }, []);
 
   useEffect(() => {
@@ -116,23 +144,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     if (auth.currentUser) {
-      await loadUser(auth.currentUser);
-    }
-  }, [loadUser]);
-
-  const signIn = useCallback(async () => {
-    try {
-      await signInWithGoogle();
-      notify('Đăng nhập tài khoản TechTonic thành công!', 'success');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không thể đăng nhập.';
-      if (!msg.includes('popup-closed-by-user')) {
-        notify(`Đăng nhập thất bại: ${msg}`, 'error');
+      const ok = await loadUser(auth.currentUser);
+      if (ok) {
+        notify('Đã đồng bộ hồ sơ thành viên TechTonic!', 'success');
       }
     }
-  }, [notify]);
+  }, [loadUser, notify]);
+
+  const signIn = useCallback(async (): Promise<boolean> => {
+    setAuthError(null);
+    try {
+      const cred = await signInWithGoogle();
+      const ok = await loadUser(cred.user);
+      if (ok) {
+        notify('Đăng nhập tài khoản TechTonic thành công!', 'success');
+        return true;
+      }
+      notify('Đã xác thực Google nhưng chưa đồng bộ được hồ sơ. Vui lòng nhấn "Thử lại".', 'error');
+      return false;
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      if (!formatted.silent) {
+        setAuthError(formatted.message);
+        notify(`Đăng nhập thất bại: ${formatted.message}`, 'error');
+      }
+      return false;
+    }
+  }, [loadUser, notify]);
 
   const signOutUser = useCallback(async () => {
+    setAuthError(null);
     await logOut();
     notify('Đã đăng xuất khỏi TechTonic Judge.', 'info');
   }, [notify]);
@@ -210,6 +251,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     <AppContext.Provider
       value={{
         authReady,
+        profileSyncing,
+        authError,
+        clearAuthError,
         firebaseUser,
         userPrivate,
         publicProfile,

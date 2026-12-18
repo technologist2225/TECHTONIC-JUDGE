@@ -62,9 +62,12 @@ export function timestampToMs(val: unknown): number {
 export async function syncUserProfile(
   fbUser: FirebaseUser,
 ): Promise<{ userPrivate: UserPrivate; publicProfile: PublicProfile }> {
+  await fbUser.getIdToken();
   const uid = fbUser.uid;
-  const email = fbUser.email || '';
-  const isBootAdmin = Boolean(fbUser.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL);
+  const email = (fbUser.email || fbUser.providerData?.[0]?.email || '').trim();
+  const isBootAdmin = Boolean(
+    fbUser.emailVerified && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+  );
   const initialRole: UserRole = isBootAdmin ? 'admin' : 'member';
   const displayName = (fbUser.displayName || email.split('@')[0] || 'Thành viên TechTonic').slice(0, 80);
   const handle = sanitizeHandle(email.split('@')[0] || displayName);
@@ -521,7 +524,11 @@ export async function listSubmissions(filters?: {
 }): Promise<Submission[]> {
   try {
     const constraints = [];
-    if (filters?.userId) constraints.push(where('userId', '==', filters.userId));
+    if (filters?.userId) {
+      constraints.push(where('userId', '==', filters.userId));
+    } else {
+      constraints.push(where('language', '==', 'python3'));
+    }
     if (filters?.problemId) constraints.push(where('problemId', '==', filters.problemId));
     if (filters?.contestId) constraints.push(where('contestId', '==', filters.contestId));
     constraints.push(limit(filters?.limitCount || 80));
@@ -553,6 +560,7 @@ export async function listLeaderboard(): Promise<PublicProfile[]> {
   try {
     const q = query(
       collection(db, 'publicProfiles'),
+      where('solvedCount', '>=', 0),
       orderBy('solvedCount', 'desc'),
       limit(100),
     );

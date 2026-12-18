@@ -258,7 +258,7 @@ service cloud.firestore {
     // 2. Public Profiles & Global Leaderboard (Zero PII)
     match /publicProfiles/{userId} {
       allow get: if isValidId(userId);
-      allow list: if resource.data.uid is string;
+      allow list: if resource.data.solvedCount >= 0;
 
       allow create: if isVerified() &&
         isValidId(userId) &&
@@ -381,7 +381,7 @@ service cloud.firestore {
     // 5. Submissions (Non-PII verdict metadata) & Private Source Code subcollection
     match /submissions/{submissionId} {
       allow get: if isValidId(submissionId) && (isSignedIn() || resource.data.status != 'QUEUED');
-      allow list: if resource.data.userId is string;
+      allow list: if resource.data.language == 'python3' || (isSignedIn() && resource.data.userId == request.auth.uid) || isStaff();
 
       allow create: if isVerified() &&
         isValidId(submissionId) &&
